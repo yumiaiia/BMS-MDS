@@ -1,0 +1,136 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@theme inline {
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", "SFMono-Regular", ui-monospace, "Menlo", monospace;
+
+  --color-edta-050: #faf0fd;
+  --color-edta-500: #c026d3;
+  --color-edta-700: #8b1e9e;
+  --color-ink: #17161c;
+  --color-slate: #6b6875;
+  --color-paper: #f7f5f9;
+  --color-venous: #a3123c;
+  --color-hairline: rgba(23, 22, 28, 0.08);
+}
+
+@layer base {
+  html {
+    min-height: 100%;
+    background: #e9eaee;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    min-height: 100vh;
+    margin: 0;
+    overflow-x: hidden;
+    background: #e9eaee;
+    color: #1f2430;
+    font-family: var(--font-sans);
+  }
+
+  button {
+    cursor: pointer;
+    font: inherit;
+  }
+
+  input {
+    font: inherit;
+  }
+
+  nextjs-portal,
+  .vc-switch {
+    display: none !important;
+  }
+
+  ::selection {
+    background: rgba(192, 38, 211, 0.16);
+  }
+
+  :focus-visible {
+    outline: 2px solid #c026d3;
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@layer utilities {
+  .cbc-auth-canvas {
+    background-color: #f6f4f9;
+    background-image:
+      radial-gradient(
+        135% 55% at 8% -8%,
+        rgba(192, 38, 211, 0.16) 0%,
+        rgba(192, 38, 211, 0) 62%
+      ),
+      radial-gradient(
+        85% 45% at 104% 4%,
+        rgba(110, 74, 214, 0.11) 0%,
+        rgba(110, 74, 214, 0) 58%
+      ),
+      linear-gradient(
+        180deg,
+        rgba(246, 244, 249, 0) 0%,
+        rgba(246, 244, 249, 0.7) 34%,
+        #f6f4f9 52%
+      ),
+      repeating-linear-gradient(
+        0deg,
+        rgba(23, 22, 28, 0.038) 0 1px,
+        transparent 1px 22px
+      ),
+      repeating-linear-gradient(
+        90deg,
+        rgba(23, 22, 28, 0.038) 0 1px,
+        transparent 1px 22px
+      );
+  }
+
+  .cbc-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: #c9ccd4 transparent;
+  }
+
+  .cbc-scrollbar::-webkit-scrollbar {
+    width: 5px;
+  }
+
+  .cbc-scrollbar::-webkit-scrollbar-thumb {
+    background: #c9ccd4;
+    border-radius: 999px;
+  }
+
+  @keyframes cbc-shake {
+    0%,
+    100% {
+      transform: translateX(0);
+    }
+    20%,
+    60% {
+      transform: translateX(-5px);
+    }
+    40%,
+    80% {
+      transform: translateX(5px);
+    }
+  }
+
+  .cbc-shake {
+    animation: cbc-shake 0.4s ease;
+  }
+}
