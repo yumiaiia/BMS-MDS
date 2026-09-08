@@ -6,10 +6,11 @@ import {
   Camera,
   Check,
   ChevronRight,
-  Clock3,
   Image as ImageIcon,
+  Lightbulb,
   MoreHorizontal,
   PencilLine,
+  RotateCcw,
   ShieldCheck,
   SquareCheckBig,
   Wifi,
@@ -25,11 +26,36 @@ import {
 import {
   DEFAULT_SCREENING_VALUES,
   TREATMENT_OPTIONS,
+  evaluateScreening,
+  type DurationInput,
+  type ReferenceSex,
+  type ScreeningEvaluation,
+  type ScreeningEvaluationResult,
+  type ScreeningFieldErrors,
+  type ScreeningInput,
   type TreatmentInput,
 } from "@/lib/screening-rules"
+import {
+  USER_RESULT_DISCLAIMER,
+  USER_RESULT_REFERENCES,
+  renderResultTemplate,
+  resolveResultPresentation,
+  treatmentInputLabel,
+} from "@/lib/result-content"
+import { ResultDisplay, type ResultDisplayRow } from "./components/result-display"
 
-type AppView = "login" | "register" | "report" | "processing"
+type AppView = "login" | "register" | "report" | "verification" | "result"
 type CertType = "qualification" | "practice"
+type VisibleTreatmentInput = Exclude<TreatmentInput, "unselected">
+type ReportDraft = {
+  referenceSex: ReferenceSex | null
+  duration: DurationInput | null
+  treatment: VisibleTreatmentInput | null
+  fileName: string | null
+  consentGiven: boolean
+}
+
+const EMPTY_REPORT_DRAFT: ReportDraft = { referenceSex: null, duration: null, treatment: null, fileName: null, consentGiven: false }
 
 const CERT_RULES: Record<CertType, { label: string; lengths: number[] }> = {
   qualification: { label: "医师资格证书", lengths: [24, 27] },
@@ -63,10 +89,27 @@ function onlyDigits(value: string) {
   return value.replace(/\D/g, "")
 }
 
+function createMockScreeningInput(draft: ReportDraft): ScreeningInput {
+  return {
+    referenceSex: draft.referenceSex ?? "",
+    hgbValue: "108",
+    hgbUnit: "g/L",
+    ancValue: "1.2",
+    pltValue: "120",
+    durationInput: draft.duration ?? "",
+    mcvValue: "85",
+    treatmentInput: draft.treatment ?? "unselected",
+    mcvReferenceLower: String(DEFAULT_SCREENING_VALUES.mcv),
+  }
+}
+
 export default function Page() {
   const [view, setView] = useState<AppView>("login")
   const [toast, setToast] = useState<string | null>(null)
   const [legalDoc, setLegalDoc] = useState<LegalDoc | null>(null)
+  const [reportDraft, setReportDraft] = useState<ReportDraft>(EMPTY_REPORT_DRAFT)
+  const [verificationDraft, setVerificationDraft] = useState<ScreeningInput | null>(null)
+  const [evaluation, setEvaluation] = useState<ScreeningEvaluation | null>(null)
 
   useEffect(() => {
     if (!toast) return
@@ -74,49 +117,78 @@ export default function Page() {
     return () => clearTimeout(timer)
   }, [toast])
 
-  const navTitle =
-    view === "login"
-      ? "登录"
-      : view === "register"
-        ? "注册"
-        : view === "processing"
-          ? "分析进度"
-          : "新增筛查"
+  const navTitle: Record<AppView, string> = {
+    login: "登录",
+    register: "注册",
+    report: "新增筛查",
+    verification: "数据核对",
+    result: "MDS指南指标对照结果",
+  }
+
+  const openRecognizedReport = (nextDraft: ReportDraft) => {
+    setReportDraft(nextDraft)
+    setVerificationDraft(createMockScreeningInput(nextDraft))
+    setEvaluation(null)
+    setView("verification")
+  }
+
+  const continueVerification = () => {
+    setVerificationDraft((current) => current ?? createMockScreeningInput(reportDraft))
+    setEvaluation(null)
+    setView("verification")
+  }
+
+  const evaluateVerifiedData = (input: ScreeningInput): ScreeningEvaluationResult => {
+    const result = evaluateScreening(input)
+    if (result.kind === "ready") {
+      setVerificationDraft({ ...input })
+      setEvaluation(result.evaluation)
+      setView("result")
+    }
+    return result
+  }
+
+  const resetScreening = () => {
+    setReportDraft(EMPTY_REPORT_DRAFT)
+    setVerificationDraft(null)
+    setEvaluation(null)
+    setView("report")
+  }
+
+  const onBack = view === "register"
+    ? () => setView("login")
+    : view === "verification"
+      ? () => setView("report")
+      : view === "result"
+        ? () => setView("verification")
+        : undefined
+
+  const businessPage = ["report", "verification", "result"].includes(view)
 
   return (
     <div className="flex min-h-[100svh] items-center justify-center md:py-4">
       <div
-        className={`relative mx-auto flex min-h-[100svh] w-full max-w-[375px] flex-col overflow-hidden md:min-h-[812px] md:rounded-[28px] md:shadow-[0_18px_70px_rgba(31,36,48,0.16)] ${
-          view === "report" || view === "processing" ? "bg-[#f5f6f8]" : "cbc-auth-canvas"
-        }`}
+        className={`relative mx-auto flex min-h-[100svh] w-full max-w-[375px] flex-col overflow-hidden md:min-h-[812px] md:rounded-[28px] md:shadow-[0_18px_70px_rgba(31,36,48,0.16)] ${businessPage ? "bg-[#f5f6f8]" : "cbc-auth-canvas"}`}
       >
         <StatusBar />
-        <NavBar
-          title={navTitle}
-          onBack={view === "register" ? () => setView("login") : undefined}
-        />
+        <NavBar title={navTitle[view]} onBack={onBack} />
 
         {view === "login" ? (
-          <LoginView
-            onRegister={() => setView("register")}
-            onLoggedIn={() => setView("report")}
-            onOpenLegal={setLegalDoc}
-            onToast={setToast}
-          />
+          <LoginView onRegister={() => setView("register")} onLoggedIn={() => setView("report")} onOpenLegal={setLegalDoc} onToast={setToast} />
         ) : view === "register" ? (
-          <RegisterView
-            onRegistered={() => setView("report")}
-            onOpenLegal={setLegalDoc}
-            onToast={setToast}
-          />
+          <RegisterView onRegistered={() => setView("report")} onOpenLegal={setLegalDoc} onToast={setToast} />
         ) : view === "report" ? (
-          <ReportView
-            onOpenLegal={setLegalDoc}
-            onToast={setToast}
-            onSubmitted={() => setView("processing")}
-          />
+          <ReportView draft={reportDraft} setDraft={setReportDraft} onOpenLegal={setLegalDoc} onToast={setToast} onReportSelected={openRecognizedReport} onContinue={continueVerification} />
+        ) : view === "verification" && verificationDraft ? (
+          <VerificationView value={verificationDraft} onChange={(next) => {
+            setVerificationDraft(next)
+            setEvaluation(null)
+            setReportDraft((current) => ({ ...current, referenceSex: next.referenceSex || null, duration: next.durationInput || null, treatment: next.treatmentInput === "unselected" ? null : next.treatmentInput }))
+          }} onEvaluate={evaluateVerifiedData} onToast={setToast} />
+        ) : view === "result" && evaluation ? (
+          <ResultView evaluation={evaluation} onReset={resetScreening} onToast={setToast} />
         ) : (
-          <ProcessingView onCreateAnother={() => setView("report")} />
+          <ReportView draft={reportDraft} setDraft={setReportDraft} onOpenLegal={setLegalDoc} onToast={setToast} onReportSelected={openRecognizedReport} onContinue={continueVerification} />
         )}
 
         <LegalSheet doc={legalDoc} onClose={() => setLegalDoc(null)} />
@@ -151,13 +223,13 @@ function StatusBar() {
 
 function NavBar({ title, onBack }: { title: string; onBack?: () => void }) {
   return (
-    <div className="relative flex h-11 shrink-0 items-center justify-center border-b border-[#ececf0] bg-white px-3">
+    <div className="relative flex h-12 shrink-0 items-center justify-center border-b border-[#ececf0] bg-white px-3">
       {onBack ? (
         <button
           type="button"
           onClick={onBack}
           aria-label="返回"
-          className="absolute left-2 flex h-8 w-8 items-center justify-center rounded-full text-[#1f2430]"
+          className="absolute left-1 flex h-11 w-11 items-center justify-center rounded-full text-[#1f2430]"
         >
           <ArrowLeft size={20} strokeWidth={2.2} />
         </button>
@@ -686,32 +758,32 @@ function RegisterView({
   )
 }
 
-const SEX_OPTIONS = [
-  { value: "male", label: "男" },
-  { value: "female", label: "女" },
-]
 const DURATION_OPTIONS = [
   { value: "matched", label: `达到（≥${DURATION_MONTHS}个月）` },
   { value: "unmatched", label: `未达到（＜${DURATION_MONTHS}个月）` },
   { value: "unknown", label: "不确定" },
-]
-
-type VisibleTreatmentInput = Exclude<TreatmentInput, "unselected">
+] as const
 
 function ReportView({
+  draft,
+  setDraft,
   onOpenLegal,
   onToast,
-  onSubmitted,
+  onReportSelected,
+  onContinue,
 }: {
+  draft: ReportDraft
+  setDraft: React.Dispatch<React.SetStateAction<ReportDraft>>
   onOpenLegal: (doc: LegalDoc) => void
   onToast: (text: string) => void
-  onSubmitted: () => void
+  onReportSelected: (draft: ReportDraft) => void
+  onContinue: () => void
 }) {
-  const [referenceSex, setReferenceSex] = useState<string | null>(null)
-  const [duration, setDuration] = useState<string | null>(null)
-  const [treatment, setTreatment] = useState<VisibleTreatmentInput | null>(null)
-  const [fileName, setFileName] = useState<string | null>(null)
-  const [consentGiven, setConsentGiven] = useState(false)
+  const { duration, treatment, fileName, consentGiven } = draft
+  const setDuration = (value: DurationInput) => setDraft((current) => ({ ...current, duration: value }))
+  const setTreatment = (update: (current: VisibleTreatmentInput | null) => VisibleTreatmentInput | null) => setDraft((current) => ({ ...current, treatment: update(current.treatment) }))
+  const setFileName = (value: string | null) => setDraft((current) => ({ ...current, fileName: value }))
+  const setConsentGiven = (value: boolean) => setDraft((current) => ({ ...current, consentGiven: value }))
   const [consentOpen, setConsentOpen] = useState(false)
   const [actionSheetOpen, setActionSheetOpen] = useState(false)
   const uploadSeq = useRef(1)
@@ -732,29 +804,10 @@ function ReportView({
   function pickImage(source: "camera" | "album") {
     setActionSheetOpen(false)
     const seq = String(uploadSeq.current++).padStart(2, "0")
-    setFileName(`${source === "camera" ? "拍照" : "相册"}_血常规报告_${seq}.jpg`)
-    onToast("报告单已上传")
-  }
-
-  function submit() {
-    if (!referenceSex) {
-      onToast("请先选择检验参考性别")
-      return
-    }
-    if (!duration) {
-      onToast("请先选择血细胞减少持续时间")
-      return
-    }
-    if (!consentGiven) {
-      onToast("请先确认已获得患者知情同意")
-      return
-    }
-    if (!fileName) {
-      onToast("请先上传血常规报告单")
-      return
-    }
-    onToast("已提交，正在分析")
-    onSubmitted()
+    const nextDraft = { ...draft, fileName: `${source === "camera" ? "拍照" : "相册"}_血常规报告_${seq}.jpg`, consentGiven: true }
+    setDraft(nextDraft)
+    onToast("报告单已上传，请核对识别数据")
+    onReportSelected(nextDraft)
   }
 
   return (
@@ -763,24 +816,6 @@ function ReportView({
         <SectionTitle icon={<PencilLine size={16} strokeWidth={2.2} />} text="筛查信息" />
         <div className="mt-2.5 rounded-[12px] bg-white p-4">
           <p className="text-[13.5px] text-[#4a5160]">
-            检验参考性别
-            <span className="ml-1.5 text-[#e5484d]">*</span>
-          </p>
-          <p className="mt-1 text-[11.5px] leading-[1.6] text-[#9aa1ae]">
-            用于选择 HGB 男性或女性参考阈值
-          </p>
-          <div className="mt-2.5 grid grid-cols-2 gap-2.5">
-            {SEX_OPTIONS.map((option) => (
-              <OptionButton
-                key={option.value}
-                label={option.label}
-                active={referenceSex === option.value}
-                onClick={() => setReferenceSex(option.value)}
-              />
-            ))}
-          </div>
-
-          <p className="mt-5 text-[13.5px] text-[#4a5160]">
             血细胞减少持续时间
             <span className="ml-1.5 text-[#e5484d]">*</span>
           </p>
@@ -849,13 +884,10 @@ function ReportView({
                   <X size={13} strokeWidth={2.6} />
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={requestUpload}
-                className="mt-3 w-full rounded-[8px] border border-[#f0abfc] bg-white py-2 text-[13px] font-medium text-[#c026d3]"
-              >
-                重新上传
-              </button>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button type="button" onClick={requestUpload} className="min-h-11 rounded-[8px] border border-[#f0abfc] bg-white text-[13px] font-medium text-[#c026d3]">重新上传</button>
+                <button type="button" onClick={onContinue} className="min-h-11 rounded-[8px] bg-[#c026d3] text-[13px] font-semibold text-white">继续核对</button>
+              </div>
             </div>
           ) : (
             <button
@@ -874,7 +906,7 @@ function ReportView({
           )}
 
           <p className="mt-3 rounded-[8px] bg-[#fdf2fb] px-3 py-2 text-[11.5px] leading-[1.6] text-[#a83fb0]">
-            请上传字迹清晰、包含 HGB、ANC、PLT 的报告；HGB 降低时还需包含 MCV、单位和参考范围。
+            请上传字迹清晰、包含 HGB、ANC、PLT 的报告；选择报告后将直接进入数据核对页。
           </p>
 
           <p className="mt-2 flex items-start gap-1.5 px-1 text-[11.5px] leading-[1.65] text-[#9aa1ae]">
@@ -891,10 +923,6 @@ function ReportView({
             </span>
           </p>
         </div>
-      </div>
-
-      <div className="shrink-0 border-t border-[#ececf0] bg-white px-4 pb-[calc(env(safe-area-inset-bottom)+14px)] pt-3.5">
-        <PrimaryButton onClick={submit}>提交并开始分析</PrimaryButton>
       </div>
 
       <PatientConsentDialog
@@ -916,32 +944,149 @@ function ReportView({
   )
 }
 
-function ProcessingView({ onCreateAnother }: { onCreateAnother: () => void }) {
+function VerificationField({ field, label, error, children }: { field: string; label: string; error?: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-1 flex-col px-5 pb-[calc(env(safe-area-inset-bottom)+20px)] pt-8">
-      <section className="rounded-[18px] bg-white px-5 py-7 text-center shadow-[0_8px_28px_rgba(31,36,48,0.06)]">
-        <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#fdf2fb] text-[#c026d3]">
-          <Clock3 size={26} strokeWidth={1.9} />
-        </span>
-        <h1 className="mt-4 text-[20px] font-semibold text-[#1f2430]">报告已提交</h1>
-        <p className="mt-2 text-[13px] leading-[1.75] text-[#6f7582]" aria-live="polite">
-          正在识别报告并进行指标对照，请通过既有分析流程查看结果。
-        </p>
-        <div className="mt-6 rounded-[12px] bg-[#f7f8fa] px-4 py-3 text-left">
-          <div className="flex items-center justify-between text-[12.5px]">
-            <span className="text-[#6f7582]">当前状态</span>
-            <strong className="text-[#c026d3]">分析中</strong>
-          </div>
-          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#e9e5ed]">
-            <span className="block h-full w-2/3 rounded-full bg-[#c026d3]" />
-          </div>
-        </div>
-      </section>
-      <div className="mt-auto pt-6">
-        <PrimaryButton onClick={onCreateAnother}>新建另一条筛查</PrimaryButton>
+    <div className="border-b border-[#e6e8ed] py-4 last:border-b-0">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(145px,auto)] items-center gap-4">
+        <label htmlFor={`verification-${field}`} className="text-[13.5px] leading-[1.5] text-[#303542]">{label}</label>
+        <div>{children}</div>
       </div>
+      {error ? <p className="mt-2 text-right text-[11.5px] leading-[1.5] text-[#d03a52]" role="alert">{error}</p> : null}
     </div>
   )
+}
+
+function VerificationView({
+  value,
+  onChange,
+  onEvaluate,
+  onToast,
+}: {
+  value: ScreeningInput
+  onChange: (next: ScreeningInput) => void
+  onEvaluate: (input: ScreeningInput) => ScreeningEvaluationResult
+  onToast: (text: string) => void
+}) {
+  const [errors, setErrors] = useState<ScreeningFieldErrors>({})
+  const update = <K extends keyof ScreeningInput>(key: K, next: ScreeningInput[K]) => {
+    onChange({ ...value, [key]: next })
+    setErrors((current) => ({ ...current, [key]: undefined }))
+  }
+  const clear = () => {
+    onChange({ referenceSex: "", hgbValue: "", hgbUnit: "g/L", ancValue: "", pltValue: "", durationInput: "", mcvValue: "", treatmentInput: "unselected", mcvReferenceLower: "" })
+    setErrors({})
+    onToast("已清空核对数据")
+  }
+  const submit = () => {
+    const result = onEvaluate(value)
+    if (result.kind === "blocked") {
+      setErrors(result.errors)
+      window.requestAnimationFrame(() => {
+        const target = document.querySelector<HTMLElement>(`[data-field="${result.firstField}"]`)
+        target?.focus()
+        target?.scrollIntoView({ behavior: "smooth", block: "center" })
+      })
+      return
+    }
+    if (result.kind === "invalid") onToast(result.reason)
+  }
+  const controlClass = "min-h-11 w-full rounded-[9px] border border-[#d928d5] bg-white px-3 text-[14px] text-[#1f2430] outline-none focus:ring-2 focus:ring-[#c026d3]/15"
+
+  return (
+    <>
+      <div className="cbc-scrollbar flex-1 overflow-y-auto px-4 pb-28 pt-4">
+        <div className="flex gap-2.5 rounded-[10px] bg-[#fdf2fb] px-3 py-3 text-[12px] leading-[1.65] text-[#b328bd]">
+          <Lightbulb size={16} className="mt-0.5 shrink-0 text-[#e6ad26]" />
+          <span>以下为模拟识别的指标数据，请核对并按报告实际结果修改。</span>
+        </div>
+        <div className="mt-4 rounded-[12px] bg-white px-3 shadow-[0_4px_18px_rgba(31,36,48,0.04)]">
+          <VerificationField field="referenceSex" label="性别（用于指标参考）" error={errors.referenceSex}>
+            <select id="verification-referenceSex" data-field="referenceSex" value={value.referenceSex} onChange={(event)=>update("referenceSex",event.target.value as ReferenceSex | "")} className={controlClass}>
+              <option value="">请选择</option><option value="male">男</option><option value="female">女</option>
+            </select>
+          </VerificationField>
+          <VerificationField field="hgbValue" label="血红蛋白 HGB" error={errors.hgbValue}>
+            <div className="grid grid-cols-[1fr_70px] gap-2">
+              <input id="verification-hgbValue" data-field="hgbValue" inputMode="decimal" value={value.hgbValue} onChange={(event)=>update("hgbValue",event.target.value)} className={controlClass}/>
+              <select aria-label="HGB单位" value={value.hgbUnit} onChange={(event)=>update("hgbUnit",event.target.value as ScreeningInput["hgbUnit"])} className={controlClass}><option>g/L</option><option>g/dL</option></select>
+            </div>
+          </VerificationField>
+          <VerificationField field="ancValue" label="中性粒细胞绝对计数 ANC" error={errors.ancValue}>
+            <div className="flex items-center gap-2"><input id="verification-ancValue" data-field="ancValue" inputMode="decimal" value={value.ancValue} onChange={(event)=>update("ancValue",event.target.value)} className={controlClass}/><span className="shrink-0 text-[11px] text-[#69707d]">×10⁹/L</span></div>
+          </VerificationField>
+          <VerificationField field="pltValue" label="血小板计数 PLT" error={errors.pltValue}>
+            <div className="flex items-center gap-2"><input id="verification-pltValue" data-field="pltValue" inputMode="decimal" value={value.pltValue} onChange={(event)=>update("pltValue",event.target.value)} className={controlClass}/><span className="shrink-0 text-[11px] text-[#69707d]">×10⁹/L</span></div>
+          </VerificationField>
+          <VerificationField field="durationInput" label="血细胞减少持续时间" error={errors.durationInput}>
+            <select id="verification-durationInput" data-field="durationInput" value={value.durationInput} onChange={(event)=>update("durationInput",event.target.value as DurationInput | "")} className={controlClass}>
+              <option value="">请选择</option>{DURATION_OPTIONS.map((option)=><option value={option.value} key={option.value}>{option.label}</option>)}
+            </select>
+          </VerificationField>
+          <VerificationField field="mcvValue" label="平均红细胞体积 MCV" error={errors.mcvValue}>
+            <div className="flex items-center gap-2"><input id="verification-mcvValue" data-field="mcvValue" inputMode="decimal" value={value.mcvValue} onChange={(event)=>update("mcvValue",event.target.value)} className={controlClass}/><span className="w-7 shrink-0 text-[12px] text-[#69707d]">fL</span></div>
+          </VerificationField>
+          <VerificationField field="treatmentInput" label="B12 / 叶酸 / 铁剂治疗情况">
+            <select id="verification-treatmentInput" value={value.treatmentInput} onChange={(event)=>update("treatmentInput",event.target.value as TreatmentInput)} className={controlClass}>
+              <option value="unselected">未选择</option>{TREATMENT_OPTIONS.map((option)=><option value={option.value} key={option.value}>{option.label}</option>)}
+            </select>
+          </VerificationField>
+          <VerificationField field="mcvReferenceLower" label="MCV报告参考下限" error={errors.mcvReferenceLower}>
+            <div className="flex items-center gap-2"><input id="verification-mcvReferenceLower" data-field="mcvReferenceLower" inputMode="decimal" placeholder={String(DEFAULT_SCREENING_VALUES.mcv)} value={value.mcvReferenceLower} onChange={(event)=>update("mcvReferenceLower",event.target.value)} className={controlClass}/><span className="w-7 shrink-0 text-[12px] text-[#69707d]">fL</span></div>
+          </VerificationField>
+        </div>
+        <div className="mt-4 flex justify-end">
+          <button type="button" onClick={clear} className="flex min-h-11 items-center gap-1.5 rounded-full border border-[#d928d5] bg-white px-4 text-[13px] font-medium text-[#b424bd]"><RotateCcw size={15}/>清空重填</button>
+        </div>
+      </div>
+      <div className="shrink-0 border-t border-[#ececf0] bg-white px-4 pb-[calc(env(safe-area-inset-bottom)+14px)] pt-3.5">
+        <PrimaryButton onClick={submit}>生成评估结果 <ChevronRight size={18}/></PrimaryButton>
+      </div>
+    </>
+  )
+}
+
+function ResultView({ evaluation, onReset, onToast }: { evaluation: ScreeningEvaluation; onReset: () => void; onToast: (text: string) => void }) {
+  const { input, states, standardValues } = evaluation
+  const presentation = resolveResultPresentation(evaluation.scenarioId, input.durationInput as DurationInput, input.treatmentInput)
+  const variables = {
+    durationThreshold: String(DEFAULT_SCREENING_VALUES.durationMonths),
+    hgbValue: `${input.hgbValue} ${input.hgbUnit}`,
+    ancValue: `${input.ancValue}×10⁹/L`,
+    pltValue: `${input.pltValue}×10⁹/L`,
+    mcvValue: input.mcvValue || "—",
+    mcvThresholdSource: `${evaluation.mcvThresholdSource} ${evaluation.mcvThreshold} fL`,
+    treatmentWeeks: String(DEFAULT_SCREENING_VALUES.treatmentWeeks),
+    treatmentStatus: treatmentInputLabel(input.treatmentInput),
+    abnormalIndicators: evaluation.abnormalIndicators.join("、") || "无",
+  }
+  const tone = (state: string) => state === "符合" || state === "降低" ? "matched" : state === "未知" ? "unknown" : "unmatched"
+  const sexThreshold = input.referenceSex === "male" ? DEFAULT_SCREENING_VALUES.maleHgb : DEFAULT_SCREENING_VALUES.femaleHgb
+  const hgbResult = input.hgbUnit === "g/dL" ? `${input.hgbValue} g/dL（标准值${Number(standardValues.hgb.toFixed(1))}g/L）` : `${input.hgbValue} g/L`
+  const rows: ResultDisplayRow[] = [
+    { id: "hgb", label: "血红蛋白（HGB）", result: hgbResult, reference: `${states.hgb} · ${input.referenceSex === "male" ? "男性" : "女性"}＜${sexThreshold}g/L`, tone: tone(states.hgb) },
+    { id: "anc", label: "中性粒细胞绝对计数（ANC）", result: `${input.ancValue}×10⁹/L`, reference: `${states.anc} · ＜${DEFAULT_SCREENING_VALUES.anc}×10⁹/L`, tone: tone(states.anc) },
+    { id: "plt", label: "血小板计数（PLT）", result: `${input.pltValue}×10⁹/L`, reference: `${states.plt} · ＜${DEFAULT_SCREENING_VALUES.plt}×10⁹/L`, tone: tone(states.plt) },
+    { id: "duration", label: "血细胞减少持续时间", result: DURATION_OPTIONS.find((option)=>option.value===input.durationInput)?.label ?? "不确定", reference: `${states.duration} · 持续≥${DEFAULT_SCREENING_VALUES.durationMonths}个月`, tone: tone(states.duration) },
+    { id: "mcv", label: "平均红细胞体积（MCV）", result: input.mcvValue ? `${input.mcvValue} fL` : "未填写", reference: `${states.mcv} · MCV≥${evaluation.mcvThreshold}fL（${evaluation.mcvThresholdSource}）`, tone: tone(states.mcv) },
+    { id: "treatment", label: "B12 / 叶酸 / 铁剂治疗", result: treatmentInputLabel(input.treatmentInput), reference: `${states.treatment} · 经${DEFAULT_SCREENING_VALUES.treatmentWeeks}周治疗后贫血未改善`, tone: tone(states.treatment) },
+  ]
+  const visibleRows = evaluation.scenarioId === 12 ? rows.slice(0,3) : evaluation.scenarioId >= 10 ? rows.slice(0,4) : rows
+
+  return <ResultDisplay
+    description="本次报告数据及指南参考条件对照如下："
+    indicatorTitle="主要指标对照"
+    columnLabels={{ indicator: "指标", result: "报告结果", reference: "指南参考条件" }}
+    tableNote="*当前为原型演示，使用默认参考阈值；正式结果应使用筛查生成时的配置版本。"
+    rows={visibleRows}
+    evidenceTitle="根据指标对照"
+    evidence={presentation.evidence.map((item) => ({ ...item, text: renderResultTemplate(item.text, variables) }))}
+    summary={renderResultTemplate(presentation.summary, variables)}
+    references={USER_RESULT_REFERENCES}
+    disclaimer={USER_RESULT_DISCLAIMER}
+    showPath={presentation.showPath}
+    onPath={() => onToast("原型暂未接入诊疗路径详情")}
+    onReset={onReset}
+  />
 }
 
 function SectionTitle({ icon, text }: { icon: React.ReactNode; text: string }) {

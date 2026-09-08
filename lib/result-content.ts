@@ -1,5 +1,5 @@
-import type { MatchState, ScenarioDefinition } from "./screening-rules"
-import { SCENARIOS, scenarioConditionLabels } from "./screening-rules"
+import type { DurationInput, MatchState, ScenarioDefinition, TreatmentInput } from "./screening-rules"
+import { SCENARIOS, TREATMENT_OPTIONS, scenarioConditionLabels } from "./screening-rules"
 
 export type ResultEvidence = {
   label: string
@@ -98,6 +98,7 @@ const noCytopenia: ResultEvidence = {
 const summaries = {
   high: "经评估，患者4项关键指标均符合MDS诊断标准，需进行其他血液学相关检查以帮助诊断。",
   highImproved: "经评估，患者3项关键指标符合MDS主要诊断标准，尽管经过{treatment_weeks}周维生素B12 / 叶酸 / 铁剂治疗后贫血改善，但仍需要进行其他血液学相关检查以帮助诊断。",
+  highTreatmentUnknown: "经评估，患者血细胞减少持续达到配置阈值且MCV符合参考条件，但治疗反应暂无法评价，仍需进行其他血液学相关检查以帮助诊断。",
   longMicrocytic: "经评估，患者虽血细胞减少持续{duration_threshold}个月以上，但不排除为小细胞性贫血，不满足MDS的2个主要诊断条件。",
   shortNormocytic: "经评估，患者血细胞减少未达到{duration_threshold}个月以上，尽管排除了小细胞性贫血，但不满足MDS的2个主要诊断条件。",
   unknownNormocytic: "经评估，患者血细胞减少持续时间尚不确定，尽管排除了小细胞性贫血，但暂不能确认满足MDS的持续性诊断条件。",
@@ -147,3 +148,60 @@ export function durationUnknownPresentation(scenarioId: number) {
     summary,
   }
 }
+
+export function treatmentInputLabel(input: TreatmentInput) {
+  if (input === "unselected") return "未选择"
+  return TREATMENT_OPTIONS.find((option) => option.value === input)?.label ?? "未选择"
+}
+
+export function resolveResultPresentation(scenarioId: number, durationInput: DurationInput, treatmentInput: TreatmentInput): ResultCombination {
+  const definition = SCENARIOS.find((scenario) => scenario.id === scenarioId)
+  const base = durationInput === "unknown" ? durationUnknownPresentation(scenarioId) : presentationByScenario[scenarioId]
+  if (!definition || !base) throw new Error(`Unknown result scenario: ${scenarioId}`)
+
+  let summary = base.summary
+  let evidence = base.evidence.map((item) => ({ ...item }))
+  if (["incomplete", "unused", "unselected"].includes(treatmentInput) && definition.route.treatment?.includes("未知")) {
+    const unknownEvidence = UNKNOWN_TREATMENT_EVIDENCE[treatmentInput as keyof typeof UNKNOWN_TREATMENT_EVIDENCE]
+    evidence = evidence.map((item) => item.label === treatmentMatched.label ? { ...unknownEvidence } : item)
+    if (scenarioId === 2) summary = summaries.highTreatmentUnknown
+  }
+
+  return {
+    id: definition.id,
+    source: definition.source,
+    name: definition.name,
+    conditions: scenarioConditionLabels(definition),
+    evidence,
+    summary,
+    showPath: base.showPath,
+  }
+}
+
+export type ResultTemplateVariables = {
+  durationThreshold: string
+  hgbValue: string
+  ancValue: string
+  pltValue: string
+  mcvValue: string
+  mcvThresholdSource: string
+  treatmentWeeks: string
+  treatmentStatus: string
+  abnormalIndicators: string
+}
+
+export function renderResultTemplate(text: string, variables: ResultTemplateVariables) {
+  return text
+    .replaceAll("{duration_threshold}", variables.durationThreshold)
+    .replaceAll("{hgb_value}", variables.hgbValue)
+    .replaceAll("{anc_value}", variables.ancValue)
+    .replaceAll("{plt_value}", variables.pltValue)
+    .replaceAll("{mcv_value}", variables.mcvValue)
+    .replaceAll("{mcv_threshold_source}", variables.mcvThresholdSource)
+    .replaceAll("{treatment_weeks}", variables.treatmentWeeks)
+    .replaceAll("{treatment_status}", variables.treatmentStatus)
+    .replaceAll("{abnormal_indicators}", variables.abnormalIndicators)
+}
+
+export const USER_RESULT_REFERENCES = ["中华医学会血液学分会. 骨髓增生异常肿瘤诊断与治疗中国指南（2026年版）"]
+export const USER_RESULT_DISCLAIMER = "本工具仅用于报告指标与指南参考区间/条件的对比展示，不提供诊断建议。结果仅供医学专业人员参考，请结合临床实际情况综合判断。"

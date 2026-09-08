@@ -7,8 +7,7 @@ import type { AdminRole, AdminUser } from "./user-management"
 
 const permissionMenus = [
   ["dashboard", "数据看板"],
-  ["assessment", "指标配置"],
-  ["content", "结果内容"],
+  ["configuration", "页面配置"],
   ["pathway", "诊疗路径管理"],
   ["guides", "指南管理"],
   ["users", "后台账号管理"],
@@ -19,8 +18,8 @@ const allEditPermissions = Object.fromEntries(permissionMenus.map(([id]) => [id,
 
 export const initialAdminRoles: AdminRole[] = [
   { id: "super-admin", name: "超级管理员", description: "拥有后台全部查看和编辑权限", enabled: true, permissions: allEditPermissions, protected: true },
-  { id: "medical-ops", name: "医学运营", description: "维护医学规则、结果内容、诊疗路径管理和指南", enabled: true, permissions: { dashboard: "view", assessment: "edit", content: "edit", pathway: "edit", guides: "edit", users: "none", roles: "none" } },
-  { id: "content-editor", name: "内容编辑", description: "查看规则并维护结果内容", enabled: true, permissions: { dashboard: "view", assessment: "view", content: "edit", pathway: "view", guides: "view", users: "none", roles: "none" } },
+  { id: "medical-ops", name: "医学运营", description: "维护医学规则、结果内容、诊疗路径管理和指南", enabled: true, permissions: { dashboard: "view", configuration: "edit", pathway: "edit", guides: "edit", users: "none", roles: "none" } },
+  { id: "content-editor", name: "内容编辑", description: "查看规则并维护结果内容", enabled: true, permissions: { dashboard: "view", configuration: "edit", pathway: "view", guides: "view", users: "none", roles: "none" } },
 ]
 
 const emptyRole: Omit<AdminRole, "id"> = {
