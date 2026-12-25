@@ -1,7 +1,7 @@
 import "./globals.css"
 
 export const metadata = {
-  title: "CBC-MDS 辅助筛查",
+  title: "MDS 风险辅助识别",
   description: "面向医疗专业人士的血常规指标与指南条件辅助对照服务",
 }
 

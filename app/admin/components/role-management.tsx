@@ -3,30 +3,41 @@
 import { Pencil, Plus, ShieldCheck, Trash2, X } from "lucide-react"
 import { useState } from "react"
 import styles from "../admin.module.css"
-import type { AdminRole, AdminUser } from "./user-management"
+import type { AdminPermission, AdminRole, AdminSection, AdminUser } from "./user-management"
 
-const permissionMenus = [
-  ["dashboard", "数据看板"],
-  ["configuration", "页面配置"],
-  ["pathway", "诊疗路径管理"],
-  ["guides", "指南管理"],
-  ["users", "后台账号管理"],
-  ["roles", "角色管理"],
-] as const
+const permissionMenus = {
+  dashboard: "数据看板",
+  configuration: "页面配置",
+  pathway: "诊疗路径管理",
+  guides: "指南管理",
+  users: "后台账号管理",
+  roles: "角色管理",
+  doctors: "医生用户管理",
+  compliance: "合规记录",
+} satisfies Record<AdminSection, string>
+const sectionIds = Object.keys(permissionMenus) as AdminSection[]
+const permissionLevels = { none: "无权限", view: "仅查看", edit: "可编辑" } satisfies Record<AdminPermission, string>
+const permissionIds = Object.keys(permissionLevels) as AdminPermission[]
 
-const allEditPermissions = Object.fromEntries(permissionMenus.map(([id]) => [id, "edit"])) as AdminRole["permissions"]
+function uniformPermissions(level: AdminPermission): AdminRole["permissions"] {
+  return { dashboard: level, configuration: level, pathway: level, guides: level, users: level, roles: level, doctors: level, compliance: level }
+}
+
+const noPermissions = uniformPermissions("none")
 
 export const initialAdminRoles: AdminRole[] = [
-  { id: "super-admin", name: "超级管理员", description: "拥有后台全部查看和编辑权限", enabled: true, permissions: allEditPermissions, protected: true },
-  { id: "medical-ops", name: "医学运营", description: "维护医学规则、结果内容、诊疗路径管理和指南", enabled: true, permissions: { dashboard: "view", configuration: "edit", pathway: "edit", guides: "edit", users: "none", roles: "none" } },
-  { id: "content-editor", name: "内容编辑", description: "查看规则并维护结果内容", enabled: true, permissions: { dashboard: "view", configuration: "edit", pathway: "view", guides: "view", users: "none", roles: "none" } },
+  { id: "super-admin", name: "超级管理员", description: "拥有后台全部查看、编辑和合规导出权限", enabled: true, permissions: uniformPermissions("edit"), canExportCompliance: true, protected: true },
+  { id: "medical-ops", name: "医学运营", description: "维护医学规则、结果内容、诊疗路径管理和指南", enabled: true, permissions: { ...noPermissions, dashboard: "view", configuration: "edit", pathway: "edit", guides: "edit" }, canExportCompliance: false },
+  { id: "content-editor", name: "内容编辑", description: "查看规则并维护结果内容", enabled: true, permissions: { ...noPermissions, dashboard: "view", configuration: "edit", pathway: "view", guides: "view" }, canExportCompliance: false },
+  { id: "viewer", name: "查看者", description: "仅查看医生用户和合规记录，不可导出", enabled: true, permissions: { ...noPermissions, doctors: "view", compliance: "view" }, canExportCompliance: false },
 ]
 
 const emptyRole: Omit<AdminRole, "id"> = {
   name: "",
   description: "",
   enabled: true,
-  permissions: Object.fromEntries(permissionMenus.map(([id]) => [id, "none"])) as AdminRole["permissions"],
+  permissions: noPermissions,
+  canExportCompliance: false,
 }
 
 export function RoleManagement({ roles, setRoles, users, notify }: { roles: AdminRole[]; setRoles: React.Dispatch<React.SetStateAction<AdminRole[]>>; users: AdminUser[]; notify: (message: string) => void }) {
@@ -40,7 +51,14 @@ export function RoleManagement({ roles, setRoles, users, notify }: { roles: Admi
 
   const openEdit = (role: AdminRole) => {
     setEditingId(role.id)
-    setDraft({ name: role.name, description: role.description, enabled: role.enabled, permissions: { ...role.permissions }, protected: role.protected })
+    setDraft({
+      name: role.name,
+      description: role.description,
+      enabled: role.enabled,
+      permissions: { ...(role.protected ? uniformPermissions("edit") : noPermissions), ...role.permissions },
+      canExportCompliance: role.protected || (role.permissions.compliance === "edit" && role.canExportCompliance === true),
+      protected: role.protected,
+    })
   }
 
   const save = () => {
@@ -53,7 +71,12 @@ export function RoleManagement({ roles, setRoles, users, notify }: { roles: Admi
       notify("角色名称已存在")
       return
     }
-    const normalizedDraft = { ...draft, name: normalizedName, description: draft.description.trim() }
+    const normalizedDraft = {
+      ...draft,
+      name: normalizedName,
+      description: draft.description.trim(),
+      canExportCompliance: draft.protected === true || (draft.permissions.compliance === "edit" && draft.canExportCompliance === true),
+    }
     if (editingId === "new") {
       const id = `role-${Date.now()}`
       setRoles((current) => [...current, { id, ...normalizedDraft }])
@@ -80,7 +103,12 @@ export function RoleManagement({ roles, setRoles, users, notify }: { roles: Admi
     notify("角色已删除")
   }
 
-  const updatePermission = (menuId: string, permission: "none" | "view" | "edit") => setDraft((current) => ({ ...current, permissions: { ...current.permissions, [menuId]: permission } }))
+  const updatePermission = (menuId: AdminSection, permission: AdminPermission) => setDraft((current) => ({
+    ...current,
+    permissions: { ...current.permissions, [menuId]: permission },
+    canExportCompliance: menuId === "compliance" && permission !== "edit" ? false : current.canExportCompliance,
+  }))
+  const canGrantExport = !draft.protected && draft.permissions.compliance === "edit"
 
   return <div className={styles.stack}>
     <section className={styles.pageHeading}><div><h1>角色管理</h1><p>配置后台角色及固定菜单的查看、编辑权限。</p></div><button type="button" className={styles.primaryButton} onClick={openCreate}><Plus size={16}/>新增角色</button></section>
@@ -89,6 +117,42 @@ export function RoleManagement({ roles, setRoles, users, notify }: { roles: Admi
       const granted = Object.values(role.permissions).filter((permission) => permission !== "none").length
       return <article key={role.id} className={styles.roleCard}><div className={styles.roleCardTop}><div className={styles.roleIcon}><ShieldCheck size={19}/></div><span className={role.enabled?styles.enabledBadge:styles.disabledBadge}>{role.enabled?"已启用":"已停用"}</span></div><h2>{role.name}</h2><p>{role.description}</p><div className={styles.roleStats}><span><strong>{usage}</strong>关联账号</span><span><strong>{granted}</strong>菜单权限</span></div><div className={styles.roleActions}><button type="button" onClick={()=>openEdit(role)}><Pencil size={14}/>编辑</button><button type="button" disabled={role.protected} onClick={()=>removeRole(role)}><Trash2 size={14}/>删除</button></div></article>
     })}</section>
-    {editingId!==null?<div className={styles.modalBackdrop} role="presentation" onMouseDown={()=>setEditingId(null)}><section className={`${styles.modal} ${styles.roleModal}`} role="dialog" aria-modal="true" aria-labelledby="role-editor-title" onMouseDown={(event)=>event.stopPropagation()}><div className={styles.modalHeader}><h2 id="role-editor-title">{editingId==="new"?"新增角色":"编辑角色"}</h2><button type="button" aria-label="关闭" onClick={()=>setEditingId(null)}><X size={18}/></button></div><div className={styles.modalBody}><label>角色名称<input maxLength={30} value={draft.name} disabled={draft.protected} onChange={(event)=>setDraft((current)=>({...current,name:event.target.value}))}/></label><label>角色说明<textarea maxLength={200} value={draft.description} onChange={(event)=>setDraft((current)=>({...current,description:event.target.value}))}/></label><label className={styles.checkRow}><input type="checkbox" checked={draft.enabled} disabled={draft.protected} onChange={()=>setDraft((current)=>({...current,enabled:!current.enabled}))}/> 启用该角色</label><div className={styles.permissionSection}><span>菜单权限</span><div className={styles.permissionTable}><div><b>菜单</b><b>无权限</b><b>仅查看</b><b>可编辑</b></div>{permissionMenus.map(([id,label])=><div key={id}><strong>{label}</strong>{(["none","view","edit"] as const).map((permission)=><label key={permission}><input type="radio" name={`permission-${id}`} value={permission} checked={draft.protected?permission==="edit":draft.permissions[id]===permission} disabled={draft.protected} onChange={()=>updatePermission(id,permission)}/></label>)}</div>)}</div></div></div><div className={styles.modalFooter}><button type="button" className={styles.secondaryButton} onClick={()=>setEditingId(null)}>取消</button><button type="button" className={styles.primaryButton} onClick={save}>保存</button></div></section></div>:null}
+    {editingId !== null ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={() => setEditingId(null)}>
+      <section className={`${styles.modal} ${styles.roleModal}`} role="dialog" aria-modal="true" aria-labelledby="role-editor-title" onMouseDown={(event) => event.stopPropagation()}>
+        <div className={styles.modalHeader}>
+          <h2 id="role-editor-title">{editingId === "new" ? "新增角色" : "编辑角色"}</h2>
+          <button type="button" aria-label="关闭" onClick={() => setEditingId(null)}><X size={18}/></button>
+        </div>
+        <div className={styles.modalBody}>
+          <label>角色名称<input maxLength={30} value={draft.name} disabled={draft.protected} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}/></label>
+          <label>角色说明<textarea maxLength={200} value={draft.description} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))}/></label>
+          <label className={styles.checkRow}>
+            <input type="checkbox" checked={draft.enabled} disabled={draft.protected} onChange={() => setDraft((current) => ({ ...current, enabled: !current.enabled }))}/>启用该角色
+          </label>
+          <div className={styles.permissionSection}>
+            <span>菜单权限</span>
+            <div className={styles.permissionTable}>
+              <div><b>菜单</b>{permissionIds.map((permission) => <b key={permission}>{permissionLevels[permission]}</b>)}</div>
+              {sectionIds.map((id) => <div key={id}>
+                <strong>{permissionMenus[id]}</strong>
+                {permissionIds.map((permission) => <label key={permission}>
+                  <input type="radio" name={`permission-${id}`} value={permission} aria-label={`${permissionMenus[id]}：${permissionLevels[permission]}`}
+                    checked={draft.protected ? permission === "edit" : draft.permissions[id] === permission} disabled={draft.protected} onChange={() => updatePermission(id, permission)}/>
+                </label>)}
+              </div>)}
+            </div>
+          </div>
+          <label className={styles.checkRow}>
+            <input type="checkbox" checked={draft.protected === true || (canGrantExport && draft.canExportCompliance === true)} disabled={!canGrantExport}
+              onChange={(event) => { const checked = event.target.checked; setDraft((current) => ({ ...current, canExportCompliance: checked })) }}/>
+            允许导出合规记录（须拥有合规记录的可编辑权限）
+          </label>
+        </div>
+        <div className={styles.modalFooter}>
+          <button type="button" className={styles.secondaryButton} onClick={() => setEditingId(null)}>取消</button>
+          <button type="button" className={styles.primaryButton} onClick={save}>保存</button>
+        </div>
+      </section>
+    </div> : null}
   </div>
 }

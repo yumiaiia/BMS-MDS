@@ -4,7 +4,7 @@ import { ArrowRight, KeyRound, Mail } from "lucide-react"
 import { useEffect, useState } from "react"
 import styles from "../admin.module.css"
 
-export function AdminLogin({ onLogin }: { onLogin: () => void }) {
+export function AdminLogin({ onLogin }: { onLogin: (email: string) => string | null }) {
   const [email, setEmail] = useState("")
   const [code, setCode] = useState("")
   const [countdown, setCountdown] = useState(0)
@@ -21,7 +21,7 @@ export function AdminLogin({ onLogin }: { onLogin: () => void }) {
       setMessage("请输入正确的邮箱地址")
       return
     }
-    setMessage("验证码已发送")
+    setMessage("演示不发送邮件，请填写任意 6 位数字")
     setCountdown(60)
   }
 
@@ -34,7 +34,7 @@ export function AdminLogin({ onLogin }: { onLogin: () => void }) {
       setMessage("请输入6位数字验证码")
       return
     }
-    onLogin()
+    setMessage(onLogin(email.trim().toLowerCase()) ?? "")
   }
 
   return <main className={styles.loginPage}>
@@ -56,7 +56,7 @@ export function AdminLogin({ onLogin }: { onLogin: () => void }) {
         <label>验证码<div><KeyRound size={16}/><input inputMode="numeric" maxLength={6} value={code} onChange={(event)=>{setCode(event.target.value.replace(/\D/g,""));setMessage("")}} placeholder="6位验证码"/><button type="button" disabled={countdown>0} onClick={sendCode}>{countdown>0?`${countdown}s后重试`:"获取验证码"}</button></div></label>
         {message ? <div className={styles.loginMessage} role="status">{message}</div> : null}
         <button type="button" className={styles.loginSubmit} onClick={submit}>登录 <ArrowRight size={17}/></button>
-        <div className={styles.prototypeHint}>仅已启用且具有后台权限的账号可登录</div>
+        <div className={styles.prototypeHint}>原型演示，不发送真实邮件。<br/>管理员：admin@example.com<br/>仅查看：viewer@example.com<br/>演示验证码：任意 6 位数字</div>
       </div>
     </section>
   </main>

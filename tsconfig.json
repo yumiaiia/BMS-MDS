@@ -18,9 +18,6 @@
     "jsx": "react-jsx",
     "incremental": true,
     "baseUrl": ".",
-    "typeRoots": [
-      "../hengrui_visit/node_modules/@types"
-    ],
     "plugins": [
       {
         "name": "next"
@@ -29,24 +26,6 @@
     "paths": {
       "@/*": [
         "./*"
-      ],
-      "next": [
-        "../hengrui_visit/node_modules/next"
-      ],
-      "next/*": [
-        "../hengrui_visit/node_modules/next/*"
-      ],
-      "react": [
-        "../hengrui_visit/node_modules/@types/react"
-      ],
-      "react/jsx-runtime": [
-        "../hengrui_visit/node_modules/@types/react/jsx-runtime.d.ts"
-      ],
-      "react-dom": [
-        "../hengrui_visit/node_modules/@types/react-dom"
-      ],
-      "lucide-react": [
-        "../hengrui_visit/node_modules/lucide-react/dist/lucide-react.d.ts"
       ]
     }
   },

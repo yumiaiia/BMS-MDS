@@ -4,13 +4,21 @@ import { Pencil, Plus, Search, Trash2, X } from "lucide-react"
 import { useMemo, useState } from "react"
 import styles from "../admin.module.css"
 
+export type AdminSection = "dashboard" | "configuration" | "pathway" | "guides" | "users" | "roles" | "doctors" | "compliance"
+export type AdminPermission = "none" | "view" | "edit"
+
 export type AdminRole = {
   id: string
   name: string
   description: string
   enabled: boolean
-  permissions: Record<string, "none" | "view" | "edit">
+  permissions: Record<AdminSection, AdminPermission>
+  canExportCompliance?: boolean
   protected?: boolean
+}
+
+export function canRoleExportCompliance(role?: AdminRole): boolean {
+  return role?.enabled === true && role.permissions.compliance === "edit" && role.canExportCompliance === true
 }
 
 export type AdminUser = {
@@ -26,6 +34,7 @@ export const initialAdminUsers: AdminUser[] = [
   { id: 1, name: "林晓", email: "lin.xiao@example.com", roleId: "super-admin", enabled: true, lastLogin: "今天 09:32" },
   { id: 2, name: "周宁", email: "zhou.ning@example.com", roleId: "medical-ops", enabled: true, lastLogin: "昨天 17:46" },
   { id: 3, name: "陈思", email: "chen.si@example.com", roleId: "content-editor", enabled: false, lastLogin: "2026-08-28" },
+  { id: 4, name: "演示查看者", email: "viewer@example.com", roleId: "viewer", enabled: true, lastLogin: "—" },
 ]
 
 const emptyUser: Omit<AdminUser, "id" | "lastLogin"> = { name: "", email: "", roleId: "medical-ops", enabled: true }

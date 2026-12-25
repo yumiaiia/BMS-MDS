@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import {
   ArrowLeft,
   Camera,
@@ -22,10 +22,24 @@ import {
 } from "lucide-react"
 
 import {
+  collectedPersonalInformation,
+  patientConsentDoc,
   privacyPolicy,
   userAgreement,
   type LegalDoc,
 } from "./legal-text"
+import {
+  confirmDemoDocument,
+  enterDemoWechat,
+  hasDemoConfirmation,
+  loginDemoCertificate,
+  maskCertificate,
+  registerDemoCertificate,
+  startDemoUpload,
+  type CertificateInput,
+  type DemoUser,
+  type LegalConfirmation,
+} from "@/lib/prototype-data"
 import {
   DEFAULT_SCREENING_VALUES,
   TREATMENT_OPTIONS,
@@ -47,23 +61,19 @@ import {
 } from "@/lib/result-content"
 import { ResultDisplay, type ResultDisplayRow } from "./components/result-display"
 
-type AppView = "login" | "register" | "report" | "profile" | "verification" | "result"
-type CertType = "qualification" | "practice"
-type UserProfile = {
-  name: string
-  certType: CertType
-  certNo: string
-}
-type VisibleTreatmentInput = Exclude<TreatmentInput, "unselected">
-type ReportDraft = {
-  referenceSex: ReferenceSex | null
-  duration: DurationInput | null
-  treatment: VisibleTreatmentInput | null
-  fileName: string | null
-}
+type AppView = "login" | "register" | "confirmation" | "report" | "profile" | "verification" | "result"
+type CertType = CertificateInput["certType"]
+type ReportOptions = Pick<ScreeningInput, "durationInput" | "treatmentInput">
+type ReportValues = Omit<ScreeningInput, keyof ReportOptions>
+type UploadStep = { kind: "confirm" } | { kind: "choose" }
 
-const EMPTY_REPORT_DRAFT: ReportDraft = { referenceSex: null, duration: null, treatment: null, fileName: null }
-const PRIVACY_NOTICE_STORAGE_KEY = "cbc-mds:privacy-notice:v1"
+const EMPTY_REPORT_OPTIONS: ReportOptions = { durationInput: "", treatmentInput: "unselected" }
+const SESSION_IDLE_MS = 15 * 60 * 1000
+const REQUIRED_DOCUMENTS: { type: LegalConfirmation; doc: LegalDoc }[] = [
+  { type: "agreement", doc: userAgreement },
+  { type: "privacy", doc: privacyPolicy },
+  { type: "information", doc: collectedPersonalInformation },
+]
 const UPLOAD_PRIVACY_NOTICE = "您应在上传前遮盖或去除报告单上的患者身份信息/隐私信息以及报告中与分析无关的个人信息，仅向我们提供匿名化处理后的数据；如相关报告仍保留前述可识别患者身份的个人信息，我们将基于人工智能或其他自动化技术对该等个人信息进行遮盖/去除，并提取分析所需的检验项目及数值；请确认您已在适用法律要求时取得所在医疗机构及患者的合法授权。"
 
 const CERT_RULES: Record<CertType, { label: string; lengths: number[] }> = {
@@ -94,131 +104,190 @@ function loginCertError(value: string) {
   return null
 }
 
-function certTypeFromNumber(value: string): CertType {
-  return CERT_RULES.qualification.lengths.includes(value.length) ? "qualification" : "practice"
-}
-
 function onlyDigits(value: string) {
   return value.replace(/\D/g, "")
 }
 
-function createMockScreeningInput(draft: ReportDraft): ScreeningInput {
+function createMockReportValues(): ReportValues {
   return {
-    referenceSex: draft.referenceSex ?? "",
+    referenceSex: "",
     hgbValue: "108",
     hgbUnit: "g/L",
     ancValue: "1.2",
     pltValue: "120",
-    durationInput: draft.duration ?? "",
     mcvValue: "85",
-    treatmentInput: draft.treatment ?? "unselected",
     mcvReferenceLower: String(DEFAULT_SCREENING_VALUES.mcv),
   }
 }
 
+const NAV_TITLES: Record<AppView, string> = {
+  login: "登录",
+  register: "注册",
+  confirmation: "使用前确认",
+  report: "新增筛查",
+  profile: "个人中心",
+  verification: "数据核对",
+  result: "MDS指南指标对照结果",
+}
+
 export default function Page() {
   const [view, setView] = useState<AppView>("login")
-  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null)
-  const [registeredCertNos, setRegisteredCertNos] = useState<string[]>([])
-  const [privacyNoticeState, setPrivacyNoticeState] = useState<"checking" | "required" | "acknowledged">("checking")
+  const [currentUser, setCurrentUser] = useState<DemoUser | null>(null)
+  const [missingDocuments, setMissingDocuments] = useState<LegalConfirmation[]>([])
+  const [confirmationError, setConfirmationError] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const [legalDoc, setLegalDoc] = useState<LegalDoc | null>(null)
-  const [reportDraft, setReportDraft] = useState<ReportDraft>(EMPTY_REPORT_DRAFT)
-  const [verificationDraft, setVerificationDraft] = useState<ScreeningInput | null>(null)
+  const [reportOptions, setReportOptions] = useState<ReportOptions>(EMPTY_REPORT_OPTIONS)
+  const [reportValues, setReportValues] = useState<ReportValues | null>(null)
   const [evaluation, setEvaluation] = useState<ScreeningEvaluation | null>(null)
+  const [uploadStep, setUploadStep] = useState<UploadStep | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
 
-  useEffect(() => {
-    try {
-      setPrivacyNoticeState(window.localStorage.getItem(PRIVACY_NOTICE_STORAGE_KEY) === "acknowledged" ? "acknowledged" : "required")
-    } catch {
-      setPrivacyNoticeState("required")
-    }
+  const clearScreening = useCallback(() => {
+    setReportOptions(EMPTY_REPORT_OPTIONS)
+    setReportValues(null)
+    setEvaluation(null)
+    setUploadStep(null)
+    setUploadError(null)
   }, [])
+
+  const endSession = useCallback((message: string | null) => {
+    clearScreening()
+    setCurrentUser(null)
+    setMissingDocuments([])
+    setConfirmationError(null)
+    setLegalDoc(null)
+    setView("login")
+    setToast(message)
+  }, [clearScreening])
+
+  const userId = currentUser?.id
+  useEffect(() => {
+    if (userId === undefined) return
+
+    let deadline = Date.now() + SESSION_IDLE_MS
+    let timer: number
+    const expire = () => endSession("演示会话因闲置已结束，本次筛查数据已清除")
+    const checkDeadline = () => {
+      window.clearTimeout(timer)
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) expire()
+      else timer = window.setTimeout(checkDeadline, remaining)
+    }
+    const noteActivity = () => {
+      if (Date.now() >= deadline) expire()
+      else deadline = Date.now() + SESSION_IDLE_MS
+    }
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) endSession(null)
+    }
+    const activityEvents = ["pointerdown", "keydown", "input", "scroll"]
+    checkDeadline()
+    for (const event of activityEvents) window.addEventListener(event, noteActivity, { capture: true, passive: true })
+    document.addEventListener("visibilitychange", checkDeadline)
+    window.addEventListener("pageshow", handlePageShow)
+    return () => {
+      window.clearTimeout(timer)
+      for (const event of activityEvents) window.removeEventListener(event, noteActivity, true)
+      document.removeEventListener("visibilitychange", checkDeadline)
+      window.removeEventListener("pageshow", handlePageShow)
+    }
+  }, [endSession, userId])
 
   useEffect(() => {
     if (!toast) return
-    const timer = setTimeout(() => setToast(null), 2200)
+    const timer = setTimeout(() => setToast(null), 3000)
     return () => clearTimeout(timer)
   }, [toast])
 
-  const navTitle: Record<AppView, string> = {
-    login: "登录",
-    register: "注册",
-    report: "新增筛查",
-    profile: "个人中心",
-    verification: "数据核对",
-    result: "MDS指南指标对照结果",
+  function beginSession(user: DemoUser, missing: LegalConfirmation[]) {
+    clearScreening()
+    setCurrentUser(user)
+    setMissingDocuments(missing)
+    setConfirmationError(null)
+    setToast(null)
+    setView(missing.length > 0 ? "confirmation" : "report")
   }
 
-  const completeLogin = (profile: UserProfile) => {
-    setCurrentUser(profile)
+  function enterExistingUser(user: DemoUser) {
+    const missing = REQUIRED_DOCUMENTS.map(({ type }) => type).filter((type) => !hasDemoConfirmation(user.id, type))
+    beginSession(user, missing)
+  }
+
+  function confirmDocument(type: LegalConfirmation) {
+    if (!currentUser || !missingDocuments.includes(type)) return
+    try {
+      confirmDemoDocument(currentUser, type)
+      setMissingDocuments((current) => current.filter((item) => item !== type))
+      setConfirmationError(null)
+    } catch {
+      setConfirmationError("无法保存本次确认。请检查浏览器是否允许本地存储后重试。")
+    }
+  }
+
+  function closeUpload() {
+    setUploadStep(null)
+    setUploadError(null)
+  }
+
+  function confirmUpload() {
+    if (!currentUser || uploadStep?.kind !== "confirm") return
+    try {
+      startDemoUpload(currentUser)
+      setUploadError(null)
+      setUploadStep({ kind: "choose" })
+    } catch {
+      setUploadError("无法保存上传前确认，尚未打开选择面板。请检查浏览器是否允许本地存储后重试。")
+    }
+  }
+
+  function pickDemoReport() {
+    if (uploadStep?.kind !== "choose") return
+    closeUpload()
+    setReportValues(createMockReportValues())
+    setEvaluation(null)
+    setView("verification")
+    setToast("已选用虚构报告，请核对演示数据")
+  }
+
+  function updateVerification({ durationInput, treatmentInput, ...values }: ScreeningInput) {
+    setReportOptions({ durationInput, treatmentInput })
+    setReportValues(values)
+    setEvaluation(null)
+  }
+
+  function removeReport() {
+    setReportValues(null)
+    setEvaluation(null)
+    setToast(null)
+  }
+
+  function resetScreening() {
+    clearScreening()
+    setToast(null)
     setView("report")
   }
 
-  const completeRegistration = (profile: UserProfile) => {
-    if (registeredCertNos.includes(profile.certNo)) return false
-    setRegisteredCertNos((current) => [...current, profile.certNo])
-    completeLogin(profile)
-    return true
-  }
-
-  const acknowledgePrivacyNotice = () => {
-    try {
-      window.localStorage.setItem(PRIVACY_NOTICE_STORAGE_KEY, "acknowledged")
-    } catch {
-      // The current session still continues when browser storage is unavailable.
-    }
-    setPrivacyNoticeState("acknowledged")
-  }
-
-  const openRecognizedReport = (nextDraft: ReportDraft) => {
-    setReportDraft(nextDraft)
-    setVerificationDraft(createMockScreeningInput(nextDraft))
-    setEvaluation(null)
-    setView("verification")
-  }
-
-  const continueVerification = () => {
-    setVerificationDraft((current) => current ?? createMockScreeningInput(reportDraft))
-    setEvaluation(null)
-    setView("verification")
-  }
-
-  const evaluateVerifiedData = (input: ScreeningInput): ScreeningEvaluationResult => {
+  function evaluateVerifiedData(input: ScreeningInput): ScreeningEvaluationResult {
     const result = evaluateScreening(input)
     if (result.kind === "ready") {
-      setVerificationDraft({ ...input })
       setEvaluation(result.evaluation)
       setView("result")
     }
     return result
   }
 
-  const resetScreening = () => {
-    setReportDraft(EMPTY_REPORT_DRAFT)
-    setVerificationDraft(null)
-    setEvaluation(null)
-    setView("report")
-  }
-
-  const logOut = () => {
-    setCurrentUser(null)
-    setReportDraft(EMPTY_REPORT_DRAFT)
-    setVerificationDraft(null)
-    setEvaluation(null)
-    setLegalDoc(null)
-    setView("login")
-    setToast("已退出登录")
-  }
-
   const onBack = view === "register"
     ? () => setView("login")
-    : view === "profile"
-      ? () => setView("report")
-      : view === "verification"
+    : view === "confirmation"
+      ? () => endSession(null)
+      : view === "profile" || view === "verification"
         ? () => setView("report")
         : view === "result"
-          ? () => setView("verification")
+          ? () => {
+              setEvaluation(null)
+              setView("verification")
+            }
           : undefined
 
   const businessPage = ["report", "profile", "verification", "result"].includes(view)
@@ -226,40 +295,57 @@ export default function Page() {
   return (
     <div className="flex min-h-[100svh] items-center justify-center md:py-4">
       <div
-        className={`relative mx-auto flex min-h-[100svh] w-full max-w-[375px] flex-col overflow-hidden md:min-h-[812px] md:rounded-[28px] md:shadow-[0_18px_70px_rgba(31,36,48,0.16)] ${businessPage ? "bg-[#f5f6f8]" : "cbc-auth-canvas"}`}
+        className={`relative mx-auto flex h-[100svh] w-full max-w-[375px] flex-col overflow-hidden md:h-[812px] md:max-h-[calc(100svh-2rem)] md:rounded-[28px] md:shadow-[0_18px_70px_rgba(31,36,48,0.16)] ${businessPage ? "bg-[#f5f6f8]" : "cbc-auth-canvas"}`}
       >
-        <StatusBar />
-        <NavBar
-          title={navTitle[view]}
-          onBack={onBack}
-          onProfile={view === "report" ? () => setView("profile") : undefined}
-        />
+        <div className="flex min-h-0 flex-1 flex-col" inert={legalDoc !== null || uploadStep !== null}>
+          <StatusBar />
+          <NavBar
+            title={NAV_TITLES[view]}
+            onBack={onBack}
+            onProfile={view === "report" ? () => setView("profile") : undefined}
+          />
+          <div className="flex shrink-0 items-start gap-2 border-b border-edta-700/15 bg-edta-050 px-4 py-2.5 text-[12px] leading-[1.5] text-edta-700">
+            <span className="shrink-0 border-l-2 border-edta-500 pl-2 font-semibold">仅演示</span>
+            <span>请勿输入真实个人资料或使用真实报告。</span>
+          </div>
 
-        {view === "login" ? (
-          <LoginView onRegister={() => setView("register")} onLoggedIn={completeLogin} onOpenLegal={setLegalDoc} onToast={setToast} />
-        ) : view === "register" ? (
-          <RegisterView onRegistered={completeRegistration} onOpenLegal={setLegalDoc} onToast={setToast} />
-        ) : view === "report" ? (
-          <ReportView draft={reportDraft} setDraft={setReportDraft} onToast={setToast} onReportSelected={openRecognizedReport} onContinue={continueVerification} />
-        ) : view === "profile" && currentUser ? (
-          <ProfileView user={currentUser} onOpenLegal={setLegalDoc} onLogOut={logOut} />
-        ) : view === "verification" && verificationDraft ? (
-          <VerificationView value={verificationDraft} onChange={(next) => {
-            setVerificationDraft(next)
-            setEvaluation(null)
-            setReportDraft((current) => ({ ...current, referenceSex: next.referenceSex || null, duration: next.durationInput || null, treatment: next.treatmentInput === "unselected" ? null : next.treatmentInput }))
-          }} onEvaluate={evaluateVerifiedData} onToast={setToast} />
-        ) : view === "result" && evaluation ? (
-          <ResultView evaluation={evaluation} onReset={resetScreening} onToast={setToast} />
-        ) : (
-          <ReportView draft={reportDraft} setDraft={setReportDraft} onToast={setToast} onReportSelected={openRecognizedReport} onContinue={continueVerification} />
-        )}
+          {view === "login" ? (
+            <LoginView onRegister={() => { setToast(null); setView("register") }} onEnter={enterExistingUser} onOpenLegal={setLegalDoc} />
+          ) : view === "register" ? (
+            <RegisterView onRegistered={(user) => beginSession(user, [])} onOpenLegal={setLegalDoc} />
+          ) : view === "confirmation" && currentUser ? (
+            <ConfirmationView
+              missing={missingDocuments}
+              error={confirmationError}
+              onConfirm={confirmDocument}
+              onOpenLegal={setLegalDoc}
+              onContinue={() => { if (missingDocuments.length === 0) setView("report") }}
+            />
+          ) : view === "report" && currentUser ? (
+            <ReportView
+              options={reportOptions}
+              onOptionsChange={setReportOptions}
+              hasReport={reportValues !== null}
+              onRequestUpload={() => { setUploadError(null); setUploadStep({ kind: "confirm" }) }}
+              onRemoveReport={removeReport}
+              onContinue={() => { if (reportValues) setView("verification") }}
+            />
+          ) : view === "profile" && currentUser ? (
+            <ProfileView user={currentUser} onOpenLegal={setLegalDoc} onLogOut={() => endSession("已退出登录")} />
+          ) : view === "verification" && currentUser && reportValues ? (
+            <VerificationView value={{ ...reportValues, ...reportOptions }} onChange={updateVerification} onEvaluate={evaluateVerifiedData} onToast={setToast} />
+          ) : view === "result" && currentUser && evaluation ? (
+            <ResultView evaluation={evaluation} onReset={resetScreening} onToast={setToast} />
+          ) : null}
+        </div>
 
-        {privacyNoticeState === "checking" ? (
-          <div className="absolute inset-0 z-[80] bg-white" aria-label="正在加载隐私设置" />
+        {legalDoc ? (
+          <LegalSheet doc={legalDoc} onClose={() => setLegalDoc(null)} />
+        ) : uploadStep?.kind === "confirm" ? (
+          <UploadPrivacyDialog error={uploadError} onClose={closeUpload} onOpenConsent={() => setLegalDoc(patientConsentDoc)} onConfirm={confirmUpload} />
+        ) : uploadStep?.kind === "choose" ? (
+          <UploadActionSheet error={uploadError} onClose={closeUpload} onPick={pickDemoReport} />
         ) : null}
-        <PrivacyNoticeDialog open={privacyNoticeState === "required"} onOpenPolicy={() => setLegalDoc(privacyPolicy)} onConfirm={acknowledgePrivacyNotice} />
-        <LegalSheet doc={legalDoc} onClose={() => setLegalDoc(null)} />
         {toast ? <Toast text={toast} /> : null}
       </div>
     </div>
@@ -326,48 +412,49 @@ function NavBar({ title, onBack, onProfile }: { title: string; onBack?: () => vo
   )
 }
 
-function PrivacyNoticeDialog({
-  open,
-  onOpenPolicy,
+function ConfirmationView({
+  missing,
+  error,
+  onOpenLegal,
   onConfirm,
+  onContinue,
 }: {
-  open: boolean
-  onOpenPolicy: () => void
-  onConfirm: () => void
+  missing: LegalConfirmation[]
+  error: string | null
+  onOpenLegal: (doc: LegalDoc) => void
+  onConfirm: (type: LegalConfirmation) => void
+  onContinue: () => void
 }) {
-  if (!open) return null
-
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#111827]/40 px-7">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="privacy-notice-title"
-        className="w-full rounded-[16px] bg-white p-5 shadow-[0_18px_40px_rgba(0,0,0,0.24)] duration-200 animate-in fade-in zoom-in-95"
-      >
-        <div className="flex flex-col items-center">
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#fdf2fb]">
-            <ShieldCheck size={20} strokeWidth={2.1} className="text-[#c026d3]" />
-          </span>
-          <h2 id="privacy-notice-title" className="mt-2.5 text-[16px] font-semibold text-[#1f2430]">
-            隐私政策提示
-          </h2>
-        </div>
-
-        <p className="mt-3 text-[12.5px] leading-[1.75] text-[#4a5160]">
-          欢迎使用 CBC-MDS 辅助筛查。我们重视您的隐私保护，请在使用前阅读并了解
-          <button type="button" onClick={onOpenPolicy} className="text-[#c026d3]">
-            《隐私政策》
-          </button>
-          。
-        </p>
-
-        <div className="mt-5">
-          <AuthButton onClick={onConfirm}>我已知悉并继续</AuthButton>
-        </div>
+    <div className="cbc-scrollbar flex flex-1 flex-col overflow-y-auto px-6 pb-[calc(env(safe-area-inset-bottom)+20px)] pt-8">
+      <h1 className="text-[22px] font-semibold text-ink">请逐项确认以下文件</h1>
+      <p className="mt-2 text-[13px] leading-[1.7] text-slate">打开或关闭正文不算确认。仅需确认尚未确认的当前版本。</p>
+      <div className="mt-6 divide-y divide-hairline overflow-hidden rounded-[16px] border border-hairline bg-white">
+        {REQUIRED_DOCUMENTS.map(({ type, doc }) => (
+          <div key={type} className="flex min-h-16 items-center justify-between gap-2 px-3">
+            <button type="button" onClick={() => onOpenLegal(doc)} className="min-h-11 text-left text-[14px] font-medium text-edta-700">
+              {doc.title}
+            </button>
+            {missing.includes(type) ? (
+              <button type="button" aria-label={`确认《${doc.title}》`} onClick={() => onConfirm(type)} className="min-h-11 shrink-0 rounded-full border border-edta-700/20 px-3 text-[13px] font-semibold text-edta-700">
+                确认
+              </button>
+            ) : (
+              <span className="flex shrink-0 items-center gap-1 px-1 text-[12px] text-slate"><Check size={14} aria-hidden="true" />已确认</span>
+            )}
+          </div>
+        ))}
+      </div>
+      <ActionError text={error} />
+      <div className="mt-6">
+        <AuthButton onClick={onContinue} disabled={missing.length > 0}>进入筛查</AuthButton>
       </div>
     </div>
   )
+}
+
+function ActionError({ text }: { text: string | null }) {
+  return text ? <p role="alert" className="mt-3 text-[12.5px] leading-[1.6] text-venous">{text}</p> : null
 }
 
 function Toast({ text }: { text: string }) {
@@ -387,14 +474,17 @@ function AuthButton({
   children,
   onClick,
   disabled,
+  autoFocus,
 }: {
   children: React.ReactNode
   onClick: () => void
   disabled?: boolean
+  autoFocus?: boolean
 }) {
   return (
     <button
       type="button"
+      autoFocus={autoFocus}
       onClick={onClick}
       disabled={disabled}
       className={`w-full rounded-full py-3.5 text-[15px] font-semibold tracking-[0.02em] transition-colors ${
@@ -405,18 +495,6 @@ function AuthButton({
     >
       {children}
     </button>
-  )
-}
-
-function AuthCheckBox({ checked }: { checked: boolean }) {
-  return (
-    <span
-      className={`flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
-        checked ? "border-edta-500 bg-edta-500" : "border-[#c8c3d0] bg-white"
-      }`}
-    >
-      {checked ? <Check size={11} strokeWidth={3.6} className="text-white" /> : null}
-    </span>
   )
 }
 
@@ -454,6 +532,7 @@ function UnderlineField({
               : "text-[16px]"
           }`}
           inputMode={mono ? "numeric" : undefined}
+          autoComplete="off"
           maxLength={maxLength}
           value={value}
           placeholder={placeholder}
@@ -502,6 +581,7 @@ function ListRow({
         className="min-w-0 flex-1 rounded-sm bg-transparent text-right text-[15px] text-ink outline-none placeholder:text-[#b3aebd] focus-visible:ring-2 focus-visible:ring-edta-500/25"
         value={value}
         placeholder={placeholder}
+        autoComplete="off"
         maxLength={maxLength}
         onChange={(event) => onChange(event.target.value)}
       />
@@ -616,49 +696,69 @@ function PrimaryButton({
 
 function LoginView({
   onRegister,
-  onLoggedIn,
+  onEnter,
   onOpenLegal,
-  onToast,
 }: {
   onRegister: () => void
-  onLoggedIn: (profile: UserProfile) => void
+  onEnter: (user: DemoUser) => void
   onOpenLegal: (doc: LegalDoc) => void
-  onToast: (text: string) => void
 }) {
   const [certNo, setCertNo] = useState("")
   const [name, setName] = useState("")
   const [certError, setCertError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const canSubmit = certNo.length > 0 && name.trim().length > 0
 
   function submit() {
+    if (!canSubmit) return
+    setActionError(null)
     const error = loginCertError(certNo)
     setCertError(error)
     if (error) return
-    onToast("登录成功")
-    onLoggedIn({ name: name.trim(), certType: certTypeFromNumber(certNo), certNo })
+    try {
+      const user = loginDemoCertificate(name.trim(), certNo)
+      if (!user) {
+        setActionError("姓名与证书编号未匹配已注册的演示账号。请核对后重试，或先注册。")
+        return
+      }
+      onEnter(user)
+    } catch {
+      setActionError("无法读取演示账号或确认记录。请检查浏览器是否允许本地存储后重试。")
+    }
+  }
+
+  function enterWechat() {
+    setCertError(null)
+    setActionError(null)
+    try {
+      onEnter(enterDemoWechat())
+    } catch {
+      setActionError("无法读取或建立微信演示身份。请检查浏览器是否允许本地存储后重试。")
+    }
   }
 
   return (
     <div className="cbc-scrollbar flex flex-1 flex-col overflow-y-auto px-6 pb-[calc(env(safe-area-inset-bottom)+20px)] pt-10">
       <p className="font-mono text-[11px] tracking-[0.18em] text-edta-700">
-        MDS · 骨髓增生异常综合征
+        骨髓增生异常综合征 · MDS
       </p>
       <h1 className="mt-4 text-[26px] font-semibold leading-[1.15] tracking-[-0.02em] text-ink">
-        CBC-MDS 辅助筛查
+        MDS 风险辅助识别
       </h1>
 
       <div className="mt-10 space-y-7">
         <UnderlineField
           label="医师资格证书 / 执业证书编号"
           value={certNo}
-          placeholder="请输入证书编号"
+          placeholder="请输入演示证书编号"
           error={certError}
           mono
           maxLength={27}
           onChange={(value) => {
             setCertNo(onlyDigits(value))
             setCertError(null)
+            setActionError(null)
           }}
         >
           {certNo ? (
@@ -669,28 +769,31 @@ function LoginView({
         <UnderlineField
           label="姓名"
           value={name}
-          placeholder="请输入姓名"
+          placeholder="请输入演示姓名"
           maxLength={50}
-          onChange={setName}
+          onChange={(value) => { setName(value); setActionError(null) }}
         />
       </div>
+      <ActionError text={actionError} />
 
-      <div className="mt-10">
-        <AuthButton onClick={submit} disabled={!canSubmit}>
-          登录
-        </AuthButton>
+      <div className="mt-7 space-y-2.5">
+        <AuthButton onClick={submit} disabled={!canSubmit}>证书登录</AuthButton>
+        <button type="button" onClick={enterWechat} className="min-h-11 w-full rounded-full border border-edta-700/25 bg-white text-[14px] font-semibold text-edta-700 active:bg-edta-050">
+          微信演示入口
+        </button>
+        <p className="text-center text-[11.5px] leading-[1.6] text-slate">无需微信授权、证书注册或资质审核</p>
       </div>
 
       <button
         type="button"
         onClick={onRegister}
-        className="mt-5 text-center text-[13px] text-slate"
+        className="mt-3 min-h-11 text-center text-[13px] text-slate"
       >
-        还没有账号？
+        还没有证书演示账号？
         <span className="font-semibold text-edta-700">立即注册</span>
       </button>
 
-      <div className="mt-auto pt-10">
+      <div className="mt-auto pt-6">
         <span className="block h-px bg-hairline" />
         <p className="mt-4 text-center font-mono text-[10.5px] tracking-[0.08em] text-slate">
           本平台内容仅供医疗专业人士参考
@@ -719,11 +822,9 @@ function LoginView({
 function RegisterView({
   onRegistered,
   onOpenLegal,
-  onToast,
 }: {
-  onRegistered: (profile: UserProfile) => boolean
+  onRegistered: (user: DemoUser) => void
   onOpenLegal: (doc: LegalDoc) => void
-  onToast: (text: string) => void
 }) {
   const [name, setName] = useState("")
   const [hospital, setHospital] = useState("")
@@ -731,21 +832,12 @@ function RegisterView({
   const [certType, setCertType] = useState<CertType>("qualification")
   const [certNo, setCertNo] = useState("")
   const [certError, setCertError] = useState<string | null>(null)
-  const [agreed, setAgreed] = useState(false)
-  const [shake, setShake] = useState(false)
+  const [agreed, setAgreed] = useState<Record<LegalConfirmation, boolean>>({ agreement: false, privacy: false, information: false })
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const rule = CERT_RULES[certType]
-  const canSubmit =
-    name.trim().length > 0 &&
-    hospital.trim().length > 0 &&
-    department.trim().length > 0 &&
-    certNo.length > 0
-
-  useEffect(() => {
-    if (!shake) return
-    const timer = setTimeout(() => setShake(false), 420)
-    return () => clearTimeout(timer)
-  }, [shake])
+  const canSubmit = Boolean(name.trim() && hospital.trim() && department.trim() && certNo) &&
+    REQUIRED_DOCUMENTS.every(({ type }) => agreed[type])
 
   function switchCertType(next: CertType) {
     setCertType(next)
@@ -753,34 +845,35 @@ function RegisterView({
   }
 
   function submit() {
+    if (!canSubmit) return
+    setActionError(null)
     const error = certLengthError(certType, certNo)
     setCertError(error)
     if (error) return
-    if (!agreed) {
-      setShake(true)
-      onToast("请先阅读并同意《用户协议》和《隐私政策》")
-      return
+    try {
+      // The storage layer saves the account and all three confirmations atomically.
+      const user = registerDemoCertificate({ name: name.trim(), hospital: hospital.trim(), department: department.trim(), certType, certNo })
+      if (!user) {
+        setCertError("该证书编号已注册，请直接登录")
+        return
+      }
+      onRegistered(user)
+    } catch {
+      setActionError("无法保存演示账号和确认记录，未进入筛查。请检查浏览器是否允许本地存储后重试。")
     }
-    if (!onRegistered({ name: name.trim(), certType, certNo })) {
-      const duplicateMessage = "该证书编号已注册，请直接登录"
-      setCertError(duplicateMessage)
-      onToast(duplicateMessage)
-      return
-    }
-    onToast("注册成功")
   }
 
   return (
     <div className="cbc-scrollbar flex flex-1 flex-col overflow-y-auto px-6 pb-[calc(env(safe-area-inset-bottom)+20px)] pt-6">
       <p className="text-[12px] leading-[1.7] text-slate">
-        为确认您的医疗专业人士身份，请填写以下信息。医师资格证书与执业证书编号提供其一即可。
+        请填写五项虚构资料以创建证书演示账号。证书编号填写一种即可，原型不审核资质。
       </p>
 
       <div className="mt-6 overflow-hidden rounded-[16px] border border-hairline bg-white">
         <ListRow
           label="姓名"
           value={name}
-          placeholder="请输入真实姓名"
+          placeholder="例如：演示医师"
           maxLength={50}
           onChange={setName}
         />
@@ -788,14 +881,16 @@ function RegisterView({
         <ListRow
           label="医院"
           value={hospital}
-          placeholder="请输入执业医院全称"
+          placeholder="例如：演示医院"
+          maxLength={80}
           onChange={setHospital}
         />
         <span className="ml-4 block h-px bg-hairline" />
         <ListRow
           label="科室"
           value={department}
-          placeholder="请输入所在科室"
+          placeholder="例如：演示科室"
+          maxLength={50}
           onChange={setDepartment}
         />
       </div>
@@ -834,39 +929,32 @@ function RegisterView({
         </UnderlineField>
       </div>
 
-      <div className={`mt-8 flex items-start gap-2.5 ${shake ? "cbc-shake" : ""}`}>
-        <button
-          type="button"
-          aria-pressed={agreed}
-          aria-label="同意用户协议和隐私政策"
-          className="mt-[3px]"
-          onClick={() => setAgreed((prev) => !prev)}
-        >
-          <AuthCheckBox checked={agreed} />
-        </button>
-        <p className="text-[12px] leading-[1.8] text-slate">
-          <button type="button" onClick={() => setAgreed((prev) => !prev)}>
-            我已阅读并同意
-          </button>
-          <button
-            type="button"
-            className="text-edta-700"
-            onClick={() => onOpenLegal(userAgreement)}
-          >
-            《用户协议》
-          </button>
-          和
-          <button
-            type="button"
-            className="text-edta-700"
-            onClick={() => onOpenLegal(privacyPolicy)}
-          >
-            《隐私政策》
-          </button>
-        </p>
-      </div>
+      <fieldset className="mt-6">
+        <legend className="text-[13px] font-semibold text-ink">请分别勾选三份文件</legend>
+        {REQUIRED_DOCUMENTS.map(({ type, doc }) => (
+          <div key={type} className="flex items-center text-[13px]">
+            <label className="flex min-h-10 shrink-0 cursor-pointer items-center gap-2.5 text-slate">
+              <input
+                type="checkbox"
+                checked={agreed[type]}
+                aria-label={`已阅读并${type === "information" ? "知悉" : type === "privacy" ? "确认" : "同意"}《${doc.title}》`}
+                onChange={(event) => {
+                  const checked = event.currentTarget.checked
+                  setAgreed((current) => ({ ...current, [type]: checked }))
+                }}
+                className="size-[17px] accent-edta-700"
+              />
+              已阅读并{type === "information" ? "知悉" : type === "privacy" ? "确认" : "同意"}
+            </label>
+            <button type="button" onClick={() => onOpenLegal(doc)} className="min-h-10 text-left text-edta-700">
+              《{doc.title}》
+            </button>
+          </div>
+        ))}
+      </fieldset>
+      <ActionError text={actionError} />
 
-      <div className="mt-7">
+      <div className="mt-5">
         <AuthButton onClick={submit} disabled={!canSubmit}>
           注册并登录
         </AuthButton>
@@ -880,48 +968,45 @@ function ProfileView({
   onOpenLegal,
   onLogOut,
 }: {
-  user: UserProfile
+  user: DemoUser
   onOpenLegal: (doc: LegalDoc) => void
   onLogOut: () => void
 }) {
-  const certificateLabel = user.certType === "qualification" ? "资格证" : "执业证"
-  const cardClass = "flex min-h-[72px] w-full items-center rounded-[12px] bg-white px-4 shadow-[0_4px_18px_rgba(31,36,48,0.05)]"
+  const profileRows = user.source === "certificate"
+    ? [
+        { label: "姓名", value: user.name },
+        { label: "医院", value: user.hospital },
+        { label: "科室", value: user.department },
+        { label: "证书类型", value: CERT_RULES[user.certType].label },
+        { label: "证书编号", value: maskCertificate(user.certNo) },
+      ]
+    : [{ label: "身份来源", value: "微信演示身份" }]
 
   return (
     <div className="cbc-scrollbar flex flex-1 flex-col overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+20px)] pt-5">
-      <div className={`${cardClass} gap-3`}>
-        <UserRound size={21} strokeWidth={1.9} className="shrink-0 text-[#718096]" />
-        <span className="text-[15px] font-semibold text-[#1f2430]">姓名</span>
-        <span className="ml-auto text-[14px] text-[#8b95a7]">{user.name}</span>
+      <SectionTitle icon={<UserRound size={16} strokeWidth={2.2} />} text="已采集资料" />
+      <dl className="mt-2.5 divide-y divide-hairline rounded-[12px] bg-white px-4">
+        {profileRows.map(({ label, value }) => (
+          <div key={label} className="flex min-h-12 items-center justify-between gap-3 py-2.5 text-[14px]">
+            <dt className="shrink-0 font-medium text-ink">{label}</dt>
+            <dd className="min-w-0 break-all text-right text-slate">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {user.source === "wechat" ? <p className="mt-2 px-1 text-[12px] leading-[1.65] text-slate">未采集微信昵称、头像或医师证书资料。</p> : null}
+
+      <div className="mt-6">
+        <SectionTitle icon={<Lock size={16} strokeWidth={2.2} />} text="协议与隐私" />
+        <div className="mt-2.5 divide-y divide-hairline rounded-[12px] bg-white px-4">
+          {REQUIRED_DOCUMENTS.map(({ type, doc }) => (
+            <button key={type} type="button" onClick={() => onOpenLegal(doc)} className="flex min-h-12 w-full items-center gap-3 text-left text-[14px] font-medium text-ink">
+              <FileText size={18} aria-hidden="true" className="shrink-0 text-slate" />
+              {doc.title}
+              <ChevronRight size={18} aria-hidden="true" className="ml-auto shrink-0 text-slate" />
+            </button>
+          ))}
+        </div>
       </div>
-
-      <div className={`${cardClass} mt-3 gap-3`}>
-        <SquareCheckBig size={20} strokeWidth={1.9} className="shrink-0 text-[#718096]" />
-        <span className="text-[15px] font-semibold text-[#1f2430]">{certificateLabel}</span>
-        <span className="ml-auto min-w-0 break-all text-right font-mono text-[13px] tracking-[0.02em] text-[#8b95a7]">
-          {user.certNo}
-        </span>
-      </div>
-
-      <button
-        type="button"
-        onClick={() => onOpenLegal(privacyPolicy)}
-        className={`${cardClass} mt-3 gap-3 text-left`}
-      >
-        <Lock size={20} strokeWidth={1.9} className="shrink-0 text-[#718096]" />
-        <span className="text-[15px] font-semibold text-[#1f2430]">隐私政策</span>
-        <ChevronRight size={18} strokeWidth={2} className="ml-auto shrink-0 text-[#9aa3b2]" />
-      </button>
-
-      <button
-        type="button"
-        onClick={() => onOpenLegal(userAgreement)}
-        className={`${cardClass} mt-3 gap-3 text-left`}
-      >
-        <FileText size={20} strokeWidth={1.9} className="shrink-0 text-[#718096]" />
-        <span className="text-[15px] font-semibold text-[#1f2430]">用户协议</span>
-        <ChevronRight size={18} strokeWidth={2} className="ml-auto shrink-0 text-[#9aa3b2]" />
-      </button>
 
       <div className="mt-auto pt-10">
         <button
@@ -944,156 +1029,99 @@ const DURATION_OPTIONS = [
 ] as const
 
 function ReportView({
-  draft,
-  setDraft,
-  onToast,
-  onReportSelected,
+  options,
+  onOptionsChange,
+  hasReport,
+  onRequestUpload,
+  onRemoveReport,
   onContinue,
 }: {
-  draft: ReportDraft
-  setDraft: React.Dispatch<React.SetStateAction<ReportDraft>>
-  onToast: (text: string) => void
-  onReportSelected: (draft: ReportDraft) => void
+  options: ReportOptions
+  onOptionsChange: (options: ReportOptions) => void
+  hasReport: boolean
+  onRequestUpload: () => void
+  onRemoveReport: () => void
   onContinue: () => void
 }) {
-  const { duration, treatment, fileName } = draft
-  const setDuration = (value: DurationInput) => setDraft((current) => ({ ...current, duration: value }))
-  const setTreatment = (update: (current: VisibleTreatmentInput | null) => VisibleTreatmentInput | null) => setDraft((current) => ({ ...current, treatment: update(current.treatment) }))
-  const setFileName = (value: string | null) => setDraft((current) => ({ ...current, fileName: value }))
-  const [uploadNoticeOpen, setUploadNoticeOpen] = useState(false)
-  const [actionSheetOpen, setActionSheetOpen] = useState(false)
-  const uploadSeq = useRef(1)
-
-  function requestUpload() {
-    setUploadNoticeOpen(true)
-  }
-
-  function pickImage(source: "camera" | "album") {
-    setActionSheetOpen(false)
-    const seq = String(uploadSeq.current++).padStart(2, "0")
-    const nextDraft = { ...draft, fileName: `${source === "camera" ? "拍照" : "相册"}_血常规报告_${seq}.jpg` }
-    setDraft(nextDraft)
-    onToast("报告单已上传，请核对识别数据")
-    onReportSelected(nextDraft)
-  }
-
   return (
-    <>
-      <div className="cbc-scrollbar flex-1 overflow-y-auto px-4 pb-6 pt-4">
-        <SectionTitle icon={<PencilLine size={16} strokeWidth={2.2} />} text="筛查信息" />
-        <div className="mt-2.5 rounded-[12px] bg-white p-4">
-          <p className="text-[13.5px] text-[#4a5160]">
-            血细胞减少持续时间
-            <span className="ml-1.5 text-[#e5484d]">*</span>
-          </p>
-          <div className="mt-2.5 grid grid-cols-3 gap-2">
-            {DURATION_OPTIONS.map((option) => (
-              <OptionButton
-                key={option.value}
-                label={option.label}
-                active={duration === option.value}
-                onClick={() => setDuration(option.value)}
-              />
-            ))}
-          </div>
-
-          <p className="mt-5 text-[13.5px] text-[#4a5160]">
-            {TREATMENT_WEEKS} 周维生素 B12 / 叶酸 / 铁剂治疗反应
-            <span className="ml-1.5 text-[11.5px] text-[#9aa1ae]">选填</span>
-          </p>
-          <div className="mt-2.5 grid grid-cols-2 gap-2.5">
-            {TREATMENT_OPTIONS.map((option) => (
-              <OptionButton
-                key={option.value}
-                label={option.label}
-                active={treatment === option.value}
-                onClick={() =>
-                  setTreatment((current) => current === option.value ? null : option.value)
-                }
-              />
-            ))}
-          </div>
-          <p className="mt-2 text-[11.5px] leading-[1.6] text-[#9aa1ae]">
-            未选择时由系统按“未知”处理；未足疗程、未使用与未选择保留各自原始状态。
-          </p>
+    <div className="cbc-scrollbar flex-1 overflow-y-auto px-4 pb-6 pt-4">
+      <SectionTitle icon={<PencilLine size={16} strokeWidth={2.2} />} text="筛查信息" />
+      <div className="mt-2.5 rounded-[12px] bg-white p-4">
+        <p className="text-[13.5px] text-[#4a5160]">
+          血细胞减少持续时间
+          <span className="ml-1.5 text-[#e5484d]">*</span>
+        </p>
+        <div className="mt-2.5 grid grid-cols-3 gap-2">
+          {DURATION_OPTIONS.map((option) => (
+            <OptionButton
+              key={option.value}
+              label={option.label}
+              active={options.durationInput === option.value}
+              onClick={() => onOptionsChange({ ...options, durationInput: option.value })}
+            />
+          ))}
         </div>
 
-        <div className="mt-6">
-          <SectionTitle
-            icon={<SquareCheckBig size={16} strokeWidth={2.2} />}
-            text="血常规报告"
-          />
+        <p className="mt-5 text-[13.5px] text-[#4a5160]">
+          {TREATMENT_WEEKS} 周维生素 B12 / 叶酸 / 铁剂治疗反应
+          <span className="ml-1.5 text-[11.5px] text-[#9aa1ae]">选填</span>
+        </p>
+        <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+          {TREATMENT_OPTIONS.map((option) => (
+            <OptionButton
+              key={option.value}
+              label={option.label}
+              active={options.treatmentInput === option.value}
+              onClick={() => onOptionsChange({ ...options, treatmentInput: options.treatmentInput === option.value ? "unselected" : option.value })}
+            />
+          ))}
         </div>
-        <div className="mt-2.5 rounded-[12px] bg-white p-3">
-          {fileName ? (
-            <div className="rounded-[10px] bg-[#fdf2fb] p-3">
-              <div className="flex items-center gap-3">
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[8px] bg-white">
-                  <ImageIcon size={22} strokeWidth={1.9} className="text-[#c026d3]" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium text-[#1f2430]">
-                    {fileName}
-                  </span>
-                  <span className="mt-0.5 block text-[11.5px] text-[#9aa1ae]">
-                    1.2 MB · 上传成功
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  aria-label="删除报告单"
-                  onClick={() => setFileName(null)}
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#1f2430]/8 text-[#4a5160]"
-                >
-                  <X size={13} strokeWidth={2.6} />
-                </button>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <button type="button" onClick={requestUpload} className="min-h-11 rounded-[8px] border border-[#f0abfc] bg-white text-[13px] font-medium text-[#c026d3]">重新上传</button>
-                <button type="button" onClick={onContinue} className="min-h-11 rounded-[8px] bg-[#c026d3] text-[13px] font-semibold text-white">继续核对</button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={requestUpload}
-              className="flex w-full flex-col items-center rounded-[10px] bg-[#fdf2fb] py-10"
-            >
-              <Camera size={30} strokeWidth={1.7} className="text-[#e6a8ef]" />
-              <span className="mt-3.5 text-[14.5px] font-medium text-[#c026d3]">
-                点击上传 / 拍照报告单
-              </span>
-              <span className="mt-1.5 text-[11.5px] text-[#c58bd0]">
-                支持 JPG、PNG 格式
-              </span>
-            </button>
-          )}
-
-          <p className="mt-3 rounded-[8px] bg-[#fdf2fb] px-3 py-2 text-[11.5px] leading-[1.6] text-[#a83fb0]">
-            请上传字迹清晰、包含 HGB、ANC、PLT 的报告；选择报告后将直接进入数据核对页。
-          </p>
-
-          <p className="mt-2 flex items-start gap-1.5 px-1 text-[11.5px] leading-[1.65] text-[#9aa1ae]">
-            <ShieldCheck size={13} strokeWidth={2.2} className="mt-[2px] shrink-0" />
-            <span>请仅上传已完成匿名化处理的报告数据</span>
-          </p>
-        </div>
+        <p className="mt-2 text-[11.5px] leading-[1.6] text-[#9aa1ae]">
+          未选择时由系统按“未知”处理；未足疗程、未使用与未选择保留各自原始状态。
+        </p>
       </div>
 
-      <UploadPrivacyDialog
-        open={uploadNoticeOpen}
-        onClose={() => setUploadNoticeOpen(false)}
-        onConfirm={() => {
-          setUploadNoticeOpen(false)
-          setActionSheetOpen(true)
-        }}
-      />
-      <UploadActionSheet
-        open={actionSheetOpen}
-        onClose={() => setActionSheetOpen(false)}
-        onPick={pickImage}
-      />
-    </>
+      <div className="mt-6">
+        <SectionTitle icon={<SquareCheckBig size={16} strokeWidth={2.2} />} text="血常规报告" />
+      </div>
+      <div className="mt-2.5 rounded-[12px] bg-white p-3">
+        {hasReport ? (
+          <div className="rounded-[10px] bg-edta-050 p-3">
+            <div className="flex items-center gap-3">
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[8px] bg-white">
+                <FileText size={22} strokeWidth={1.9} className="text-edta-700" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-medium text-ink">已选用虚构血常规报告</span>
+                <span className="mt-0.5 block text-[11.5px] text-slate">仅保留本次的结构化演示数据</span>
+              </span>
+              <button
+                type="button"
+                aria-label="移除演示报告"
+                onClick={onRemoveReport}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate"
+              >
+                <X size={16} strokeWidth={2.4} />
+              </button>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button type="button" onClick={onRequestUpload} className="min-h-11 rounded-[8px] border border-edta-700/20 bg-white text-[13px] font-medium text-edta-700">重新上传</button>
+              <button type="button" onClick={onContinue} className="min-h-11 rounded-[8px] bg-edta-700 text-[13px] font-semibold text-white">继续核对</button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onRequestUpload}
+            className="flex w-full flex-col items-center rounded-[10px] bg-edta-050 py-8"
+          >
+            <Camera size={28} strokeWidth={1.7} className="text-edta-700" />
+            <span className="mt-3 text-[14px] font-semibold text-edta-700">上传演示报告</span>
+            <span className="mt-1.5 text-[11.5px] text-slate">仅使用虚构报告，不会访问设备文件</span>
+          </button>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -1150,7 +1178,7 @@ function VerificationView({
       <div className="cbc-scrollbar flex-1 overflow-y-auto px-4 pb-28 pt-4">
         <div className="flex gap-2.5 rounded-[10px] bg-[#fdf2fb] px-3 py-3 text-[12px] leading-[1.65] text-[#b328bd]">
           <Lightbulb size={16} className="mt-0.5 shrink-0 text-[#e6ad26]" />
-          <span>以下为模拟识别的指标数据，请核对并按报告实际结果修改。</span>
+          <span>以下指标来自虚构报告。可修改演示数值体验对照流程，请勿录入真实报告数据。</span>
         </div>
         <div className="mt-4 rounded-[12px] bg-white px-3 shadow-[0_4px_18px_rgba(31,36,48,0.04)]">
           <VerificationField field="referenceSex" label="性别（用于指标参考）" error={errors.referenceSex}>
@@ -1277,23 +1305,24 @@ function OptionButton({
 }
 
 function UploadPrivacyDialog({
-  open,
+  error,
   onClose,
+  onOpenConsent,
   onConfirm,
 }: {
-  open: boolean
+  error: string | null
   onClose: () => void
+  onOpenConsent: () => void
   onConfirm: () => void
 }) {
-  if (!open) return null
-
   return (
     <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#111827]/40 px-6">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="upload-privacy-title"
-        className="w-full rounded-[14px] bg-white p-5 shadow-[0_18px_40px_rgba(0,0,0,0.24)] duration-200 animate-in fade-in zoom-in-95"
+        onKeyDown={(event) => { if (event.key === "Escape") onClose() }}
+        className="max-h-[calc(100svh-24px)] w-full overflow-y-auto rounded-[14px] bg-white p-5 shadow-[0_18px_40px_rgba(0,0,0,0.24)] duration-200 animate-in fade-in zoom-in-95"
       >
         <div className="flex flex-col items-center">
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#fdf2fb]">
@@ -1304,13 +1333,19 @@ function UploadPrivacyDialog({
           </h2>
         </div>
 
-        <p className="mt-3 max-h-[300px] overflow-y-auto text-[12.5px] leading-[1.75] text-[#4a5160]">
-          {UPLOAD_PRIVACY_NOTICE}
+        <p className="mt-3 text-[12.5px] leading-[1.75] text-[#4a5160]">{UPLOAD_PRIVACY_NOTICE}</p>
+        <button type="button" onClick={onOpenConsent} className="mt-1 min-h-11 text-[13px] font-medium text-edta-700">
+          查看《{patientConsentDoc.title}》
+        </button>
+        <p className="rounded-[8px] bg-edta-050 px-2.5 py-2 text-[12px] leading-[1.65] text-edta-700">
+          本次仅演示确认流程，不会读取真实报告。
         </p>
+        <ActionError text={error} />
 
         <div className="mt-4 grid grid-cols-2 gap-2.5">
           <button
             type="button"
+            autoFocus
             onClick={onClose}
             className="min-h-11 rounded-full border border-[#e8eaef] px-2 text-[14px] font-medium text-[#4a5160]"
           >
@@ -1330,16 +1365,14 @@ function UploadPrivacyDialog({
 }
 
 function UploadActionSheet({
-  open,
+  error,
   onClose,
   onPick,
 }: {
-  open: boolean
+  error: string | null
   onClose: () => void
-  onPick: (source: "camera" | "album") => void
+  onPick: () => void
 }) {
-  if (!open) return null
-
   return (
     <div
       className="absolute inset-0 z-50 flex items-end bg-[#111827]/36"
@@ -1348,32 +1381,36 @@ function UploadActionSheet({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="选择上传方式"
+        aria-labelledby="upload-source-title"
         onClick={(event) => event.stopPropagation()}
-        className="w-full rounded-t-[24px] bg-white px-4 pb-[calc(env(safe-area-inset-bottom)+12px)] pt-2.5 duration-200 animate-in slide-in-from-bottom"
+        onKeyDown={(event) => { if (event.key === "Escape") onClose() }}
+        className="max-h-[calc(100svh-24px)] w-full overflow-y-auto rounded-t-[24px] bg-white px-4 pb-[calc(env(safe-area-inset-bottom)+12px)] pt-2.5 duration-200 animate-in slide-in-from-bottom"
       >
         <span className="mx-auto block h-1 w-10 rounded-full bg-[#d9dde5]" />
-        <p className="mt-3 text-center text-[12px] text-[#9aa1ae]">选择上传方式</p>
+        <h2 id="upload-source-title" className="mt-3 text-center text-[15px] font-semibold text-ink">选择上传演示方式</h2>
+        <p className="mt-1.5 text-center text-[12px] leading-[1.65] text-slate">任一方式都只选用虚构报告，不会打开相机、相册或文件。</p>
         <div className="mt-2.5 divide-y divide-[#f0f1f4]">
           <button
             type="button"
-            onClick={() => onPick("camera")}
+            onClick={onPick}
             className="flex w-full items-center gap-3 py-3.5 text-left"
           >
-            <Camera size={19} strokeWidth={2} className="text-[#c026d3]" />
-            <span className="text-[15px] text-[#1f2430]">拍照</span>
+            <Camera size={19} strokeWidth={2} className="text-edta-700" />
+            <span className="text-[15px] text-ink">拍照（演示）</span>
           </button>
           <button
             type="button"
-            onClick={() => onPick("album")}
+            onClick={onPick}
             className="flex w-full items-center gap-3 py-3.5 text-left"
           >
-            <ImageIcon size={19} strokeWidth={2} className="text-[#c026d3]" />
-            <span className="text-[15px] text-[#1f2430]">从相册选择</span>
+            <ImageIcon size={19} strokeWidth={2} className="text-edta-700" />
+            <span className="text-[15px] text-ink">从相册选择（演示）</span>
           </button>
         </div>
+        <ActionError text={error} />
         <button
           type="button"
+          autoFocus
           onClick={onClose}
           className="mt-2 w-full rounded-full bg-[#f5f6f8] py-3 text-[15px] font-medium text-[#4a5160]"
         >
@@ -1388,11 +1425,9 @@ function LegalSheet({
   doc,
   onClose,
 }: {
-  doc: LegalDoc | null
+  doc: LegalDoc
   onClose: () => void
 }) {
-  if (!doc) return null
-
   return (
     <div
       className="absolute inset-0 z-60 flex items-end bg-[#111827]/36"
@@ -1403,6 +1438,7 @@ function LegalSheet({
         aria-modal="true"
         aria-label={doc.title}
         onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => { if (event.key === "Escape") onClose() }}
         className="flex max-h-[86%] w-full flex-col rounded-t-[24px] bg-white pt-2.5 duration-200 animate-in slide-in-from-bottom"
       >
         <span className="mx-auto block h-1 w-10 shrink-0 rounded-full bg-[#ddd8e3]" />
@@ -1414,12 +1450,12 @@ function LegalSheet({
             更新日期 {doc.updatedAt}
           </p>
         </div>
-        <div className="relative flex-1 overflow-hidden">
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <span
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 top-0 z-10 h-5 bg-gradient-to-b from-white to-transparent"
           />
-          <div className="cbc-scrollbar h-full overflow-y-auto px-6 pb-4 pt-1">
+          <div tabIndex={0} className="cbc-scrollbar flex-1 overflow-y-auto px-6 pb-4 pt-1">
             {doc.sections.map((section, index) => {
               const separator = section.heading.indexOf("、")
               const marker = separator > 0 ? section.heading.slice(0, separator) : null
@@ -1456,7 +1492,7 @@ function LegalSheet({
           />
         </div>
         <div className="shrink-0 border-t border-hairline px-6 pb-[calc(env(safe-area-inset-bottom)+14px)] pt-3.5">
-          <AuthButton onClick={onClose}>我已知悉</AuthButton>
+          <AuthButton autoFocus onClick={onClose}>关闭正文</AuthButton>
         </div>
       </div>
     </div>

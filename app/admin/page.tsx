@@ -7,6 +7,7 @@ import {
   FileText,
   LayoutDashboard,
   Library,
+  LogOut,
   Menu,
   Plus,
   Pencil,
@@ -21,16 +22,29 @@ import {
   Stethoscope,
   X,
 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import {
+  applyDashboardFilter,
+  createDashboardSource,
+  formatDashboardPercent,
+  getBeijingDate,
+  isValidDashboardRange,
+  millisecondsToNextBeijingDay,
+  recentDashboardDates,
+  summarizeDashboard,
+  type DashboardFilter,
+  type DashboardRange,
+  type DateRange,
+  type TrendBucket,
+} from "@/lib/dashboard-summary"
 import { INITIAL_RESULT_COMBINATIONS, type ResultCombination } from "@/lib/result-content"
 import styles from "./admin.module.css"
 import { AdminLogin } from "./components/admin-login"
 import { ConfigurationWizard, type ConfigStep } from "./components/configuration-wizard"
 import { GuidePicker, type Guide } from "./components/guide-picker"
 import { RoleManagement, initialAdminRoles } from "./components/role-management"
-import { UserManagement, initialAdminUsers } from "./components/user-management"
-
-type Section = "dashboard" | "configuration" | "pathway" | "guides" | "users" | "roles"
+import { ComplianceManagement, DoctorsManagement } from "./components/compliance-management"
+import { UserManagement, canRoleExportCompliance, initialAdminUsers, type AdminSection } from "./components/user-management"
 
 type PathGroup = {
   id: number
@@ -44,6 +58,8 @@ const navItems = [
   { id: "configuration" as const, label: "页面配置", icon: Settings2 },
   { id: "pathway" as const, label: "诊疗路径管理", icon: Stethoscope },
   { id: "guides" as const, label: "指南管理", icon: Library },
+  { id: "doctors" as const, label: "医生用户", icon: Users },
+  { id: "compliance" as const, label: "合规记录", icon: FileText },
   { id: "users" as const, label: "后台账号管理", icon: Users },
   { id: "roles" as const, label: "角色管理", icon: ShieldCheck },
 ]
@@ -66,84 +82,16 @@ function PageHeading({ title, description, children }: { title: string; descript
   return <section className={styles.pageHeading}><div><h1>{title}</h1>{description ? <p>{description}</p> : null}</div>{children}</section>
 }
 
-const DASHBOARD_DATA = {
-  "7": {
-    count: 280,
-    cytopenia: 175,
-    durationKnown: 150,
-    persistent: 96,
-    change: "较前7天 +8.1%",
-    trend: [36, 42, 39, 44, 35, 41, 43],
-    combinationCounts: [30,28,8,25,16,22,20,18,17,35,30,25],
-    unmatched: 6,
-    abnormal: [["HGB降低", 100, "血红蛋白低于检验参考性别阈值"], ["ANC降低", 70, "中性粒细胞绝对计数低于阈值"], ["PLT降低", 60, "血小板计数低于阈值"], ["两系及以上减少", 47, "HGB、ANC、PLT中至少两项降低"]],
-  },
-  "30": {
-    count: 1200,
-    cytopenia: 750,
-    durationKnown: 650,
-    persistent: 416,
-    change: "较前30天 +12.8%",
-    trend: [180, 205, 195, 220, 210, 190],
-    combinationCounts: [130,125,37,118,75,105,98,90,85,120,105,92],
-    unmatched: 20,
-    abnormal: [["HGB降低", 450, "血红蛋白低于检验参考性别阈值"], ["ANC降低", 350, "中性粒细胞绝对计数低于阈值"], ["PLT降低", 300, "血小板计数低于阈值"], ["两系及以上减少", 203, "HGB、ANC、PLT中至少两项降低"]],
-  },
-  "90": {
-    count: 3600,
-    cytopenia: 2250,
-    durationKnown: 1960,
-    persistent: 1240,
-    change: "较前90天 +21.4%",
-    trend: [270, 285, 260, 300, 275, 290, 280, 265, 295, 310, 270, 250, 250],
-    combinationCounts: [390,370,110,350,220,315,300,285,270,350,315,275],
-    unmatched: 50,
-    abnormal: [["HGB降低", 1350, "血红蛋白低于检验参考性别阈值"], ["ANC降低", 900, "中性粒细胞绝对计数低于阈值"], ["PLT降低", 750, "血小板计数低于阈值"], ["两系及以上减少", 610, "HGB、ANC、PLT中至少两项降低"]],
-  },
-  custom: {
-    count: 900,
-    cytopenia: 560,
-    durationKnown: 492,
-    persistent: 312,
-    change: "所选时间范围",
-    trend: [140, 155, 145, 160, 150, 150],
-    combinationCounts: [95,92,28,88,56,80,76,70,65,90,75,65],
-    unmatched: 20,
-    abnormal: [["HGB降低", 340, "血红蛋白低于检验参考性别阈值"], ["ANC降低", 225, "中性粒细胞绝对计数低于阈值"], ["PLT降低", 190, "血小板计数低于阈值"], ["两系及以上减少", 151, "HGB、ANC、PLT中至少两项降低"]],
-  },
-} as const
+const ABNORMAL_INDICATORS = [
+  ["HGB降低", "血红蛋白低于检验参考性别阈值"],
+  ["ANC降低", "中性粒细胞绝对计数低于阈值"],
+  ["PLT降低", "血小板计数低于阈值"],
+  ["两系及以上减少", "HGB、ANC、PLT中至少两项降低"],
+] as const
 
-const DASHBOARD_END_DATE = "2026-09-07"
-type DateRange = { start:string; end:string }
-type TrendBucket = { start:string; end:string; count:number }
-
-const parseDateValue=(value:string)=>new Date(`${value}T00:00:00Z`)
-const formatDateValue=(date:Date)=>date.toISOString().slice(0,10)
-const addDays=(value:string,days:number)=>{const date=parseDateValue(value);date.setUTCDate(date.getUTCDate()+days);return formatDateValue(date)}
-const inclusiveDays=(start:string,end:string)=>Math.floor((parseDateValue(end).getTime()-parseDateValue(start).getTime())/86_400_000)+1
 const shortDate=(value:string)=>value.slice(5)
 const bucketLabel=(bucket:TrendBucket)=>bucket.start===bucket.end?shortDate(bucket.start):`${shortDate(bucket.start)}—${shortDate(bucket.end)}`
 const bucketAriaLabel=(bucket:TrendBucket)=>`${bucket.start===bucket.end?bucket.start:`${bucket.start} 至 ${bucket.end}`}，${bucket.count}份筛查报告`
-
-function distributeCounts(total:number,count:number){
-  const base=Math.floor(total/count)
-  const remainder=total%count
-  return Array.from({length:count},(_,index)=>base+(index<remainder?1:0))
-}
-
-function createTrendBuckets(range:"7"|"30"|"90"|"custom",dates:DateRange,trend:readonly number[],total:number){
-  const end=range==="custom"?dates.end:DASHBOARD_END_DATE
-  const start=range==="custom"?dates.start:addDays(end,-(Number(range)-1))
-  const days=inclusiveDays(start,end)
-  const lengths=range==="7"?Array(7).fill(1):range==="30"?Array(6).fill(5):range==="90"?[6,...Array(12).fill(7)]:(()=>{const count=Math.min(days,7);const base=Math.floor(days/count);const remainder=days%count;return Array.from({length:count},(_,index)=>base+(index<remainder?1:0))})()
-  const counts=range==="custom"?distributeCounts(total,lengths.length):[...trend]
-  let cursor=start
-  return lengths.map((length,index)=>{
-    const bucket={start:cursor,end:addDays(cursor,length-1),count:counts[index]??0}
-    cursor=addDays(bucket.end,1)
-    return bucket
-  })
-}
 
 function createYAxis(maxValue:number){
   if(maxValue<=0)return {max:4,ticks:[0,1,2,3,4]}
@@ -158,32 +106,57 @@ function createYAxis(maxValue:number){
 }
 
 function Dashboard({ onOpenConfiguration }: { onOpenConfiguration: () => void }) {
-  const [range, setRange] = useState<"7" | "30" | "90" | "custom">("30")
-  const [dates, setDates] = useState<DateRange>({ start: "2026-08-09", end: DASHBOARD_END_DATE })
-  const [validDates, setValidDates] = useState<DateRange>(dates)
-  const data = DASHBOARD_DATA[range]
-  const spanDays = dates.start && dates.end ? inclusiveDays(dates.start,dates.end) : 0
-  const invalidDates = range === "custom" && (!dates.start || !dates.end || dates.start > dates.end || dates.end > DASHBOARD_END_DATE || spanDays > 90)
-  useEffect(()=>{if(range==="custom"&&!invalidDates)setValidDates(dates)},[range,invalidDates,dates.start,dates.end])
-  const displayDates=range==="custom"&&invalidDates?validDates:dates
-  const percent = (value: number, total: number = data.count) => total === 0 ? "—" : `${(value / total * 100).toFixed(1)}%`
-  const rangeLabel = range === "custom" ? invalidDates ? `${validDates.start} 至 ${validDates.end}` : `${dates.start} 至 ${dates.end}` : `近${range}天`
-  const trendBuckets=createTrendBuckets(range,displayDates,data.trend,data.count)
+  const [{ today, range, dates, applied }, setSelection] = useState<{
+    today: string
+    range: DashboardRange
+    dates: DateRange
+    applied: DashboardFilter
+  }>(() => {
+    const today = getBeijingDate()
+    return { today, range: "30", dates: recentDashboardDates(today, 30), applied: { range: "30" } }
+  })
+
+  useEffect(() => {
+    let timer: number
+    const refreshDay = () => {
+      const now = new Date()
+      const today = getBeijingDate(now)
+      setSelection((current) => current.today === today ? current : {
+        ...current, today, applied: applyDashboardFilter(current.applied, current.range, current.dates, today),
+      })
+      timer = window.setTimeout(refreshDay, millisecondsToNextBeijingDay(now))
+    }
+    refreshDay()
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const setRange = (nextRange: DashboardRange) => setSelection((current) => ({
+    ...current, range: nextRange, applied: applyDashboardFilter(current.applied, nextRange, current.dates, current.today),
+  }))
+  const setDate = (field: keyof DateRange, value: string) => setSelection((current) => {
+    const nextDates = { ...current.dates, [field]: value }
+    return { ...current, dates: nextDates, applied: applyDashboardFilter(current.applied, current.range, nextDates, current.today) }
+  })
+  const invalidDates = range === "custom" && !isValidDashboardRange(dates, today)
+  const source = useMemo(() => createDashboardSource(today), [today])
+  const data = useMemo(() => summarizeDashboard(source, applied), [source, applied])
+  const { matchedCount, trendBuckets, unknownDuration } = data
+  const percent = (value: number, total = data.count) => formatDashboardPercent(value, total)
+  const change = data.change === "—" ? data.change : `较前${data.spanDays}天 ${data.change}`
+  const rangeLabel = applied.range === "custom" ? `${data.dates.start} 至 ${data.dates.end}` : `近${applied.range}天`
   const yAxis=createYAxis(Math.max(...trendBuckets.map((bucket)=>bucket.count),0))
-  const unknownDuration = data.cytopenia - data.durationKnown
-  const matchedCount=data.combinationCounts.reduce((sum,value)=>sum+value,0)
 
   return <div className={styles.stack}>
     <PageHeading title="数据看板" description="按完成时间统计已完成、非测试、非作废的筛查记录；重试按筛查记录去重。">
-      <div className={styles.dateFilter}><div>{(["7", "30", "90"] as const).map((value) => <button type="button" key={value} className={range === value ? styles.rangeActive : ""} onClick={() => setRange(value)}>近{value}天</button>)}<button type="button" className={range === "custom" ? styles.rangeActive : ""} onClick={() => setRange("custom")}>自定义</button></div>{range === "custom" ? <span><input type="date" max={DASHBOARD_END_DATE} aria-label="开始日期" value={dates.start} onChange={(event) => setDates((current) => ({ ...current, start: event.target.value }))}/><i>至</i><input type="date" max={DASHBOARD_END_DATE} aria-label="结束日期" value={dates.end} onChange={(event) => setDates((current) => ({ ...current, end: event.target.value }))}/></span> : null}</div>
+      <div className={styles.dateFilter}><div>{(["7", "30", "90"] as const).map((value) => <button type="button" key={value} className={range === value ? styles.rangeActive : ""} onClick={() => setRange(value)}>近{value}天</button>)}<button type="button" className={range === "custom" ? styles.rangeActive : ""} onClick={() => setRange("custom")}>自定义</button></div>{range === "custom" ? <span><input type="date" max={today} aria-label="开始日期" value={dates.start} onChange={(event) => setDate("start", event.target.value)}/><i>至</i><input type="date" max={today} aria-label="结束日期" value={dates.end} onChange={(event) => setDate("end", event.target.value)}/></span> : null}</div>
     </PageHeading>
-    {invalidDates ? <div className={styles.dashboardNotice}>开始日期不得晚于结束日期，结束日期不得晚于 {DASHBOARD_END_DATE}，统计跨度不得超过 90 天；当前继续展示上一次有效区间。</div> : null}
+    {invalidDates ? <div className={styles.dashboardNotice}>开始日期不得晚于结束日期，结束日期不得晚于 {today}，统计跨度不得超过 90 天；当前继续展示上一次有效区间。</div> : null}
     <div className={styles.dashboardNotice}>北京时间自然日，起止日均包含；当前区间使用各记录生成时的配置版本。</div>
-    <section className={styles.metricGrid}>{[["筛查报告数", data.count.toLocaleString(), data.change], ["存在血细胞减少", data.cytopenia.toLocaleString(), `占筛查报告 ${percent(data.cytopenia)}`], ["持续性血细胞减少", data.persistent.toLocaleString(), `占持续时间已知的异常报告 ${percent(data.persistent, data.durationKnown)}`], ["异常报告持续时间已知", data.durationKnown.toLocaleString(), `占异常报告 ${percent(data.durationKnown,data.cytopenia)} · 未知 ${unknownDuration}`]].map(([label, value, note]) => <article key={label}><span>{label}</span><strong>{value}</strong><small>{note}</small></article>)}</section>
+    <section className={styles.metricGrid}>{[["筛查报告数", data.count.toLocaleString(), change], ["存在血细胞减少", data.cytopenia.toLocaleString(), `占筛查报告 ${percent(data.cytopenia)}`], ["持续性血细胞减少", data.persistent.toLocaleString(), `占持续时间已知的异常报告 ${percent(data.persistent, data.durationKnown)}`], ["异常报告持续时间已知", data.durationKnown.toLocaleString(), `占异常报告 ${percent(data.durationKnown,data.cytopenia)} · 未知 ${unknownDuration}`]].map(([label, value, note]) => <article key={label}><span>{label}</span><strong>{value}</strong><small>{note}</small></article>)}</section>
     <section className={styles.dashboardGrid}>
-      <article className={styles.panel}><div className={styles.panelTitle}><h2>筛查报告趋势</h2><span>{rangeLabel}</span></div><div className={styles.chartScroll}><div className={styles.chartFrame} style={{minWidth:range==="90"?920:640}}><div className={styles.yAxisTitle}>筛查报告数（份）</div><div className={styles.chartBody}><div className={styles.yAxis}>{[...yAxis.ticks].reverse().map((tick)=><span key={tick}>{tick}</span>)}</div><div className={styles.chartPlot}><div className={styles.chartGrid}>{[...yAxis.ticks].reverse().map((tick)=><i key={tick}/>)}</div><div className={styles.chartBars}>{trendBuckets.map((bucket)=><div className={styles.chartBarColumn} key={`${bucket.start}-${bucket.end}`}><span className={styles.chartValue}>{bucket.count}</span><button type="button" className={styles.chartBar} style={{height:`${bucket.count/yAxis.max*100}%`}} aria-label={bucketAriaLabel(bucket)}><span className={styles.chartTooltip}>{bucketAriaLabel(bucket)}</span></button></div>)}</div></div></div><div className={styles.chartXAxis} style={{gridTemplateColumns:`repeat(${trendBuckets.length},minmax(58px,1fr))`}}>{trendBuckets.map((bucket)=><span key={`${bucket.start}-${bucket.end}`}>{bucketLabel(bucket)}</span>)}</div><div className={styles.xAxisTitle}>完成日期（北京时间）</div></div></div><p className={styles.dashboardCaption}>每根柱为一个连续时间桶；各桶合计 {trendBuckets.reduce((sum,bucket)=>sum+bucket.count,0).toLocaleString()} 份，与筛查报告数一致。</p></article>
-      <article className={styles.panel}><div className={styles.panelTitle}><h2>异常指标构成</h2><span>分母为存在血细胞减少的报告；同一报告可重复计入</span></div><div className={styles.indicatorBreakdown}>{data.abnormal.map(([name, value, note]) => <div key={name}><span><strong>{name}</strong><small>{note}</small></span><b>{percent(value, data.cytopenia)}</b><i><em style={{ width: percent(value, data.cytopenia) }}/></i></div>)}</div></article>
-      <article className={`${styles.panel} ${styles.widePanel}`}><div className={styles.panelTitle}><h2>结果场景分布</h2><span>分母为命中12个场景的记录 · {rangeLabel}</span></div><div className={styles.combinationDistribution}>{initialResultCombinations.map((combination,index)=>{const count=data.combinationCounts[index]??0;return <div key={combination.id}><b>{String(combination.id).padStart(2,"0")}</b><span><strong>{combination.name}</strong><i><em style={{width:matchedCount?`${count/matchedCount*100}%`:"0%"}}/></i></span><small>{count.toLocaleString()} · {percent(count,matchedCount)}</small></div>})}</div><div className={styles.unmatchedNotice}>命中场景 {matchedCount.toLocaleString()} 份；结果前阻断 {data.unmatched.toLocaleString()} 份；合计 {matchedCount+data.unmatched} 份。阻断记录不作为第13个结果场景。</div><button type="button" className={styles.panelLink} onClick={onOpenConfiguration}>查看结果场景配置 <ChevronRight size={14}/></button></article>
+      <article className={styles.panel}><div className={styles.panelTitle}><h2>筛查报告趋势</h2><span>{rangeLabel}</span></div><div className={styles.chartScroll}><div className={styles.chartFrame} style={{minWidth:applied.range==="90"?920:640}}><div className={styles.yAxisTitle}>筛查报告数（份）</div><div className={styles.chartBody}><div className={styles.yAxis}>{[...yAxis.ticks].reverse().map((tick)=><span key={tick}>{tick}</span>)}</div><div className={styles.chartPlot}><div className={styles.chartGrid}>{[...yAxis.ticks].reverse().map((tick)=><i key={tick}/>)}</div><div className={styles.chartBars}>{trendBuckets.map((bucket)=><div className={styles.chartBarColumn} key={`${bucket.start}-${bucket.end}`}><span className={styles.chartValue}>{bucket.count}</span><button type="button" className={styles.chartBar} style={{height:`${bucket.count/yAxis.max*100}%`}} aria-label={bucketAriaLabel(bucket)}><span className={styles.chartTooltip}>{bucketAriaLabel(bucket)}</span></button></div>)}</div></div></div><div className={styles.chartXAxis} style={{gridTemplateColumns:`repeat(${trendBuckets.length},minmax(58px,1fr))`}}>{trendBuckets.map((bucket)=><span key={`${bucket.start}-${bucket.end}`}>{bucketLabel(bucket)}</span>)}</div><div className={styles.xAxisTitle}>完成日期（北京时间）</div></div></div><p className={styles.dashboardCaption}>每根柱为一个连续时间桶；各桶合计 {trendBuckets.reduce((sum,bucket)=>sum+bucket.count,0).toLocaleString()} 份，与筛查报告数一致。</p></article>
+      <article className={styles.panel}><div className={styles.panelTitle}><h2>异常指标构成</h2><span>分母为存在血细胞减少的报告；同一报告可重复计入</span></div><div className={styles.indicatorBreakdown}>{ABNORMAL_INDICATORS.map(([name, note], index) => {const share=percent(data.abnormalCounts[index], data.cytopenia);return <div key={name}><span><strong>{name}</strong><small>{note}</small></span><b>{share}</b><i><em style={{ width: data.cytopenia ? share : "0%" }}/></i></div>})}</div></article>
+      <article className={`${styles.panel} ${styles.widePanel}`}><div className={styles.panelTitle}><h2>结果场景分布</h2><span>分母为命中12个场景的记录 · {rangeLabel}</span></div><div className={styles.combinationDistribution}>{initialResultCombinations.map((combination,index)=>{const count=data.combinationCounts[index]??0;return <div key={combination.id}><b>{String(combination.id).padStart(2,"0")}</b><span><strong>{combination.name}</strong><i><em style={{width:matchedCount?`${count/matchedCount*100}%`:"0%"}}/></i></span><small>{count.toLocaleString()} · {percent(count,matchedCount)}</small></div>})}</div><div className={styles.unmatchedNotice}>命中场景 {matchedCount.toLocaleString()} 份；结果前阻断 {data.unmatched.toLocaleString()} 份；合计 {data.count} 份。阻断记录不作为第13个结果场景。</div><button type="button" className={styles.panelLink} onClick={onOpenConfiguration}>查看结果场景配置 <ChevronRight size={14}/></button></article>
     </section>
   </div>
 }
@@ -220,20 +193,80 @@ function Guides({ guides, setGuides, notify }: { guides:Guide[]; setGuides:React
   return <div className={styles.stack}><PageHeading title="指南管理" description="上传指南文件，并维护年份与引用格式。"><input ref={fileInputRef} className={styles.visuallyHidden} type="file" name="guide-files" accept=".pdf,.doc,.docx" multiple onChange={(event)=>{uploadFiles(event.target.files);event.target.value=""}}/><button type="button" className={styles.primaryButton} onClick={()=>fileInputRef.current?.click()}><Upload size={16}/>上传文件</button></PageHeading><section className={styles.guideTable}><div className={styles.guideTableHead}><span>文件</span><span>年份</span><span>引用格式</span><span>操作</span></div>{guides.map((guide)=><article key={guide.id}><div className={styles.guideFile}><FileText size={18}/><span><strong>{guide.title}</strong><small>{guide.size}</small></span></div><input aria-label={`${guide.title}年份`} inputMode="numeric" maxLength={4} value={guide.year} onChange={(event)=>update(guide.id,{year:event.target.value})}/><textarea maxLength={1000} aria-label={`${guide.title}引用格式`} value={guide.citation} placeholder="填写完整引用格式" onChange={(event)=>update(guide.id,{citation:event.target.value})}/><button type="button" aria-label={`删除${guide.title}`} onClick={()=>{if(guide.id===1){notify("该资料正在被结果内容或诊疗路径引用，请先解除引用");return}if(!window.confirm(`确认删除资料“${guide.title}”吗？`))return;setGuides((current)=>current.filter((item)=>item.id!==guide.id));notify("资料已删除")}}><Trash2 size={15}/></button></article>)}{guides.length===0?<div className={styles.guideEmpty}><Upload size={20}/><span>暂无指南文件</span><button type="button" onClick={()=>fileInputRef.current?.click()}>上传第一份资料</button></div>:null}</section></div>
 }
 
-export default function AdminPage(){
-  const [loggedIn,setLoggedIn]=useState(false)
-  const [section,setSection]=useState<Section>("dashboard")
-  const [configurationStep,setConfigurationStep]=useState<ConfigStep>("basic")
-  const [mobileNav,setMobileNav]=useState(false)
-  const [toast,setToast]=useState<string|null>(null)
-  const [guides,setGuides]=useState(initialGuides)
-  const [roles,setRoles]=useState(initialAdminRoles)
-  const [users,setUsers]=useState(initialAdminUsers)
-  const toastTimer=useRef<number|null>(null)
-  useEffect(()=>()=>{if(toastTimer.current!==null)window.clearTimeout(toastTimer.current)},[])
-  const notify=(message:string)=>{if(toastTimer.current!==null)window.clearTimeout(toastTimer.current);setToast(message);toastTimer.current=window.setTimeout(()=>setToast(null),2300)}
-  const openResultConfiguration=()=>{setConfigurationStep("results");setSection("configuration")}
-  if(!loggedIn)return <AdminLogin onLogin={()=>setLoggedIn(true)}/>
-  const currentNav=navItems.find((item)=>item.id===section)??navItems[0]
-  return <div className={styles.adminShell}><aside className={`${styles.sidebar} ${mobileNav?styles.sidebarOpen:""}`}><div className={styles.brand}><div className={styles.brandMark}><span/><span/><span/></div><div><strong>CBC-MDS Console</strong><small>辅助筛查配置中心</small></div></div><nav className={styles.nav} aria-label="管理后台导航">{navItems.map((item)=>{const Icon=item.icon;return <button type="button" key={item.id} className={section===item.id?styles.navActive:""} onClick={()=>{setSection(item.id);setMobileNav(false)}}><Icon size={18}/><span>{item.label}</span>{section===item.id?<i/>:null}</button>})}</nav><div className={styles.sidebarFoot}><div className={styles.profile}><span>医</span><div><strong>超级管理员</strong><small>全部后台权限</small></div></div></div></aside><div className={styles.mainArea}><header className={styles.topbar}><div className={styles.breadcrumb}><button type="button" className={styles.mobileMenu} onClick={()=>setMobileNav((value)=>!value)} aria-label="打开导航"><Menu size={20}/></button><span>管理后台</span><ChevronRight size={14}/><strong>{currentNav.label}</strong></div><div className={styles.topStatus}><span><i/>演示数据</span><button type="button" aria-label="数据口径说明" onClick={()=>notify("看板按已完成、非测试、非作废的筛查记录统计")}><CircleAlert size={17}/></button></div></header><main className={styles.content}><div hidden={section!=="dashboard"}><Dashboard onOpenConfiguration={openResultConfiguration}/></div><div hidden={section!=="configuration"}><ConfigurationWizard guides={guides} notify={notify} step={configurationStep} setStep={setConfigurationStep}/></div><div hidden={section!=="pathway"}><Pathway guides={guides} notify={notify}/></div><div hidden={section!=="guides"}><Guides guides={guides} setGuides={setGuides} notify={notify}/></div><div hidden={section!=="users"}><UserManagement users={users} setUsers={setUsers} roles={roles} notify={notify}/></div><div hidden={section!=="roles"}><RoleManagement roles={roles} setRoles={setRoles} users={users} notify={notify}/></div></main></div>{toast?<div className={styles.toast} role="status" aria-live="polite"><Check size={16}/>{toast}</div>:null}</div>
+export default function AdminPage() {
+  const [operatorId, setOperatorId] = useState<number | null>(null)
+  const [section, setSection] = useState<AdminSection>("dashboard")
+  const [configurationStep, setConfigurationStep] = useState<ConfigStep>("basic")
+  const [mobileNav, setMobileNav] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const [guides, setGuides] = useState(initialGuides)
+  const [roles, setRoles] = useState(initialAdminRoles)
+  const [users, setUsers] = useState(initialAdminUsers)
+  const toastTimer = useRef<number | null>(null)
+
+  useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
+  const notify = (message: string) => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
+    setToast(message)
+    toastTimer.current = window.setTimeout(() => setToast(null), 2300)
+  }
+  const login = (email: string) => {
+    const operator = users.find(user => user.email.toLowerCase() === email) ?? (email === "admin@example.com" ? users.find(user => user.id === 1) : undefined)
+    const role = roles.find(candidate => candidate.id === operator?.roleId)
+    if (!operator?.enabled || !role?.enabled) return "账号未启用或没有后台查看权限，请使用演示账号"
+    const firstSection = navItems.find(item => role.permissions[item.id] !== "none")
+    if (!firstSection) return "账号未启用或没有后台查看权限，请使用演示账号"
+    setOperatorId(operator.id)
+    setSection(firstSection.id)
+    setMobileNav(false)
+    return null
+  }
+
+  const operator = users.find(user => user.id === operatorId && user.enabled)
+  const role = roles.find(candidate => candidate.id === operator?.roleId && candidate.enabled)
+  if (!operator || !role) return <AdminLogin onLogin={login}/>
+
+  const hasAccess = (item: AdminSection) => role.permissions[item] !== "none"
+  const visibleNav = navItems.filter(item => hasAccess(item.id))
+  const currentNav = visibleNav.find(item => item.id === section) ?? visibleNav[0]
+  if (!currentNav) return <AdminLogin onLogin={login}/>
+
+  const openResultConfiguration = () => {
+    if (!hasAccess("configuration")) {
+      notify("没有页面配置查看权限")
+      return
+    }
+    setConfigurationStep("results")
+    setSection("configuration")
+  }
+
+  return <div className={styles.adminShell}>
+    <aside className={`${styles.sidebar} ${mobileNav ? styles.sidebarOpen : ""}`}>
+      <div className={styles.brand}><div className={styles.brandMark}><span/><span/><span/></div><div><strong>CBC-MDS Console</strong><small>辅助筛查配置中心</small></div></div>
+      <nav className={styles.nav} aria-label="管理后台导航">
+        {visibleNav.map(item => {
+          const Icon = item.icon
+          return <button type="button" key={item.id} className={currentNav.id === item.id ? styles.navActive : ""} onClick={() => { setSection(item.id); setMobileNav(false) }}><Icon size={18}/><span>{item.label}</span>{currentNav.id === item.id ? <i/> : null}</button>
+        })}
+      </nav>
+      <div className={styles.sidebarFoot}><div className={styles.profile}><span>医</span><div><strong>{role.name}</strong><small>{operator.name} · 演示身份</small></div></div></div>
+    </aside>
+    <div className={styles.mainArea}>
+      <header className={styles.topbar}>
+        <div className={styles.breadcrumb}><button type="button" className={styles.mobileMenu} onClick={() => setMobileNav(value => !value)} aria-label="打开导航"><Menu size={20}/></button><span>管理后台</span><ChevronRight size={14}/><strong>{currentNav.label}</strong></div>
+        <div className={styles.topStatus}><span><i/>演示数据</span><button type="button" aria-label="数据口径说明" onClick={() => notify("看板按匿名日汇总统计已完成、非测试、非作废的筛查报告")}><CircleAlert size={17}/></button><button type="button" aria-label="退出后台" onClick={() => { setOperatorId(null); setToast(null) }}><LogOut size={17}/></button></div>
+      </header>
+      <main className={styles.content}>
+        {hasAccess("dashboard") ? <div hidden={currentNav.id !== "dashboard"}><Dashboard onOpenConfiguration={openResultConfiguration}/></div> : null}
+        {hasAccess("configuration") ? <div hidden={currentNav.id !== "configuration"}><ConfigurationWizard guides={guides} notify={notify} step={configurationStep} setStep={setConfigurationStep}/></div> : null}
+        {hasAccess("pathway") ? <div hidden={currentNav.id !== "pathway"}><Pathway guides={guides} notify={notify}/></div> : null}
+        {hasAccess("guides") ? <div hidden={currentNav.id !== "guides"}><Guides guides={guides} setGuides={setGuides} notify={notify}/></div> : null}
+        {currentNav.id === "doctors" ? <DoctorsManagement/> : null}
+        {currentNav.id === "compliance" ? <ComplianceManagement canExport={canRoleExportCompliance(role)} actor={operator.email}/> : null}
+        {hasAccess("users") ? <div hidden={currentNav.id !== "users"}><UserManagement users={users} setUsers={setUsers} roles={roles} notify={notify}/></div> : null}
+        {hasAccess("roles") ? <div hidden={currentNav.id !== "roles"}><RoleManagement roles={roles} setRoles={setRoles} users={users} notify={notify}/></div> : null}
+      </main>
+    </div>
+    {toast ? <div className={styles.toast} role="status" aria-live="polite"><Check size={16}/>{toast}</div> : null}
+  </div>
 }
