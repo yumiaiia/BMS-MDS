@@ -4,7 +4,6 @@ import { Download, Search } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   DEMO_STORAGE_KEY,
-  maskCertificate,
   readDemoData,
   recordDemoExport,
   type ComplianceEvent,
@@ -12,7 +11,9 @@ import {
   type DemoExportAudit,
   type DemoUser,
 } from "@/lib/prototype-data"
+import { downloadWorkbook, type WorkbookSheet } from "@/lib/workbook"
 import styles from "../admin.module.css"
+import { ExportTemplate } from "./export-template"
 
 const SOURCE_LABELS = { certificate: "证书注册", wechat: "微信登录" } satisfies Record<DemoUser["source"], string>
 const EVENT_LABELS = {
@@ -24,6 +25,15 @@ const EVENT_LABELS = {
 const CERT_LABELS = { qualification: "医师资格证书", practice: "医师执业证书" } as const
 const EMPTY_FILTERS: DemoComplianceFilters = { start: "", end: "", query: "", source: "", type: "" }
 const DOCTOR_COLUMNS = ["用户业务 ID", "来源", "姓名", "医院", "科室", "证书类型", "证书编号", "创建时间"]
+const DOCTOR_EXPORT_COLUMNS = ["用户业务 ID", "来源", "姓名", "医院", "科室", "证书类型", "证书编号", "创建时间（北京时间）"]
+const DOCTOR_TEMPLATE_SHEETS: readonly WorkbookSheet[] = [{
+  name: "医生用户",
+  rows: [
+    DOCTOR_EXPORT_COLUMNS,
+    ["DOC-DEMO-001", SOURCE_LABELS.certificate, "示例医生", "示例医院", "内科", CERT_LABELS.qualification, "000000000000000000000001", "2026-01-02 10:00:00"],
+    ["DOC-DEMO-002", SOURCE_LABELS.wechat, null, null, null, null, null, "2026-01-01 09:00:00"],
+  ],
+}]
 const COMPLIANCE_COLUMNS = ["用户业务 ID", "来源", "事件名称", "确认时间（北京时间）"]
 const DASH = "—"
 const beijingTime = new Intl.DateTimeFormat("en-CA", {
@@ -100,11 +110,11 @@ function Ledger({ label, columns, empty, children }: { label: string; columns: s
   </section>
 }
 
-export function DoctorsManagement() {
+export function DoctorsManagement({ canExport }: { canExport: boolean }) {
   const { snapshot, readFailed } = useDemoSnapshot()
-  const [query, setQuery] = useState("")
-  const [source, setSource] = useState("")
-  const [date, setDate] = useState("")
+  const [filters, setFilters] = useState({ query: "", source: "", date: "" })
+  const [notice, setNotice] = useState("")
+  const { query, source, date } = filters
 
   const rows = useMemo(() => {
     const search = query.trim().toLowerCase()
@@ -115,19 +125,63 @@ export function DoctorsManagement() {
     ))
     return sortNewest(users, (user) => user.createdAt)
   }, [snapshot, query, source, date])
+  const exportDisabled = readFailed || !snapshot || rows.length === 0
+
+  function updateFilter(key: keyof typeof filters, value: string) {
+    setFilters((current) => ({ ...current, [key]: value }))
+    setNotice("")
+  }
+
+  function exportCurrent() {
+    if (!canExport || exportDisabled) return
+    try {
+      const exportRows = rows.map((user) => {
+        const profile = user.source === "certificate" ? user : null
+        return [
+          user.id,
+          SOURCE_LABELS[user.source],
+          profile?.name ?? null,
+          profile?.hospital ?? null,
+          profile?.department ?? null,
+          profile ? CERT_LABELS[profile.certType] : null,
+          profile?.certNo ?? null,
+          formatTime(user.createdAt),
+        ]
+      })
+      downloadWorkbook(
+        [{ name: "医生用户", rows: [DOCTOR_EXPORT_COLUMNS, ...exportRows] }],
+        `医生用户-${formatTime(new Date().toISOString()).slice(0, 10)}.xlsx`,
+      )
+      setNotice(`已发起 Excel 下载，包含 ${rows.length} 位用户。`)
+    } catch {
+      setNotice("导出失败，请重试。")
+    }
+  }
 
   return <div className={styles.stack}>
     <section className={styles.pageHeading}>
-      <div><h1>医生用户管理</h1><p>查看注册来源与医生资料。证书编号仅显示脱敏值；创建时间按北京时间展示。</p></div>
+      <div><h1>医生用户管理</h1><p>查看医生用户资料和完整证书编号。创建时间按北京时间展示。</p></div>
+      <div className={styles.exportActions}>
+        <ExportTemplate
+          title="医生用户导出模板示例"
+          description="示例使用虚构数据。证书编号按文本导出，保留开头的 0 和全部位数；微信登录未收集的资料留空。"
+          filename="医生用户-模板示例.xlsx"
+          sheets={DOCTOR_TEMPLATE_SHEETS}
+        />
+        {canExport ? <button type="button" className={styles.primaryButton} disabled={exportDisabled} onClick={exportCurrent}>
+          <Download size={16} aria-hidden="true" />导出当前结果
+        </button> : null}
+      </div>
     </section>
     <section className={`${styles.toolbar} ${styles.ledgerToolbar}`} aria-label="医生用户筛选">
-      <SearchField label="搜索姓名或用户业务 ID" query={query} onChange={setQuery} />
-      <SourceFilter source={source} onChange={setSource} />
+      <SearchField label="搜索姓名或用户业务 ID" query={query} onChange={(value) => updateFilter("query", value)} />
+      <SourceFilter source={source} onChange={(value) => updateFilter("source", value)} />
       <div className={`${styles.dateFilter} ${styles.ledgerDates}`}>
-        <label>创建日期<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
+        <label>创建日期<input type="date" value={date} onChange={(event) => updateFilter("date", event.target.value)} /></label>
       </div>
       {snapshot ? <span>共 {rows.length} 位用户</span> : null}
     </section>
+    {notice ? <div className={styles.dashboardNotice} role="status">{notice}</div> : null}
     <Ledger label="医生用户列表" columns={DOCTOR_COLUMNS} empty={readFailed ? "无法读取医生用户，请刷新页面后重试。" : !snapshot ? "正在读取医生用户…" : rows.length ? "" : "没有符合条件的医生用户。"}>
       {rows.map((user) => {
         const profile = user.source === "certificate" ? user : null
@@ -138,7 +192,7 @@ export function DoctorsManagement() {
           <td>{profile?.hospital || DASH}</td>
           <td>{profile?.department || DASH}</td>
           <td>{profile ? CERT_LABELS[profile.certType] : DASH}</td>
-          <td className={styles.ledgerId}>{profile ? maskCertificate(profile.certNo) : DASH}</td>
+          <td className={styles.ledgerId}>{profile?.certNo || DASH}</td>
           <td className={styles.ledgerTime}>{formatTime(user.createdAt) || DASH}</td>
         </tr>
       })}
@@ -200,8 +254,10 @@ export function ComplianceManagement({ canExport, actor }: { canExport: boolean;
     if (!canExport || !snapshot || invalidDates) return
     let outcome: DemoExportAudit["outcome"] = "failed"
     try {
-      const workbook = createWorkbook([COMPLIANCE_COLUMNS, ...rows.map(({ cells }) => cells)])
-      downloadWorkbook(workbook)
+      downloadWorkbook(
+        [{ name: "合规记录", rows: [COMPLIANCE_COLUMNS, ...rows.map(({ cells }) => cells)] }],
+        `合规记录-${formatTime(new Date().toISOString()).slice(0, 10)}.xlsx`,
+      )
       outcome = "success"
     } catch {
       // Browser download setup or workbook construction failed; record the attempt below.
@@ -245,104 +301,4 @@ export function ComplianceManagement({ canExport, actor }: { canExport: boolean;
     </Ledger>
     {snapshot ? <ExportAudit entries={snapshot.exports} /> : null}
   </div>
-}
-
-const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-const SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-const REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-const PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
-const EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-
-function xmlText(value: string) {
-  if (value.length > 32_767) throw new RangeError("XLSX cell limit exceeded")
-  // Escape literal Excel escape tokens as well as XML markup. All values are text, never formulas.
-  return value.replace(/_x[\da-f]{4}_/gi, (match) => `_x005F_${match.slice(1)}`)
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "\ufffd")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r/g, "&#13;")
-}
-
-function createWorkbook(rows: string[][]): Blob {
-  if (rows.length > 1_048_576) throw new RangeError("XLSX row limit exceeded")
-  const sheetRows = rows.map((cells, index) => {
-    const row = index + 1
-    return `<row r="${row}">${cells.map((value, col) => `<c r="${String.fromCharCode(65 + col)}${row}" t="inlineStr"><is><t xml:space="preserve">${xmlText(value)}</t></is></c>`).join("")}</row>`
-  })
-  return storeZip([
-    ["[Content_Types].xml", `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`],
-    ["_rels/.rels", `${XML}<Relationships xmlns="${PACKAGE_REL_NS}"><Relationship Id="rId1" Type="${REL_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-    ["xl/workbook.xml", `${XML}<workbook xmlns="${SHEET_NS}" xmlns:r="${REL_NS}"><sheets><sheet name="合规记录" sheetId="1" r:id="rId1"/></sheets></workbook>`],
-    ["xl/_rels/workbook.xml.rels", `${XML}<Relationships xmlns="${PACKAGE_REL_NS}"><Relationship Id="rId1" Type="${REL_NS}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
-    ["xl/worksheets/sheet1.xml", `${XML}<worksheet xmlns="${SHEET_NS}"><sheetData>${sheetRows.join("")}</sheetData></worksheet>`],
-  ])
-}
-
-function storeZip(files: [string, string][]): Blob {
-  // Single-disk ZIP32, STORE method; names are fixed ASCII package paths.
-  const encoder = new TextEncoder()
-  const localParts: BlobPart[] = []
-  const directory: ArrayBuffer[] = []
-  const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
-    for (let bit = 0; bit < 8; bit++) index = (index >>> 1) ^ (index & 1 ? 0xedb88320 : 0)
-    return index
-  })
-  let offset = 0
-  let directorySize = 0
-
-  for (const [path, text] of files) {
-    const name = encoder.encode(path)
-    const data = encoder.encode(text)
-    let crc = 0xffffffff
-    for (const byte of data) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff]
-    crc ^= 0xffffffff
-
-    const local = new DataView(new ArrayBuffer(30 + name.length))
-    local.setUint32(0, 0x04034b50, true)
-    local.setUint16(4, 20, true)
-    local.setUint16(12, 0x21, true) // ZIP requires a DOS date: 1980-01-01.
-    local.setUint32(14, crc, true)
-    local.setUint32(18, data.length, true)
-    local.setUint32(22, data.length, true)
-    local.setUint16(26, name.length, true)
-    new Uint8Array(local.buffer).set(name, 30)
-    localParts.push(local.buffer, data)
-
-    const central = new DataView(new ArrayBuffer(46 + name.length))
-    central.setUint32(0, 0x02014b50, true)
-    central.setUint16(4, 20, true)
-    central.setUint16(6, 20, true)
-    central.setUint16(14, 0x21, true)
-    central.setUint32(16, crc, true)
-    central.setUint32(20, data.length, true)
-    central.setUint32(24, data.length, true)
-    central.setUint16(28, name.length, true)
-    central.setUint32(42, offset, true)
-    new Uint8Array(central.buffer).set(name, 46)
-    directory.push(central.buffer)
-    directorySize += central.byteLength
-    offset += local.byteLength + data.length
-    if (offset + directorySize + 22 >= 0xffffffff) throw new RangeError("ZIP32 size limit exceeded")
-  }
-
-  const end = new DataView(new ArrayBuffer(22))
-  end.setUint32(0, 0x06054b50, true)
-  end.setUint16(8, files.length, true)
-  end.setUint16(10, files.length, true)
-  end.setUint32(12, directorySize, true)
-  end.setUint32(16, offset, true)
-  return new Blob([...localParts, ...directory, end.buffer], { type: EXCEL_MIME })
-}
-
-function downloadWorkbook(workbook: Blob) {
-  const link = document.createElement("a")
-  const url = URL.createObjectURL(workbook)
-  try {
-    link.href = url
-    link.download = `合规记录-${formatTime(new Date().toISOString()).slice(0, 10)}.xlsx`
-    link.hidden = true
-    document.body.append(link)
-    link.click()
-  } finally {
-    link.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
-  }
 }

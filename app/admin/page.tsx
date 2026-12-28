@@ -4,6 +4,7 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
+  Download,
   FileText,
   LayoutDashboard,
   Library,
@@ -38,13 +39,15 @@ import {
   type TrendBucket,
 } from "@/lib/dashboard-summary"
 import { INITIAL_RESULT_COMBINATIONS, type ResultCombination } from "@/lib/result-content"
+import { downloadWorkbook, type WorkbookSheet } from "@/lib/workbook"
 import styles from "./admin.module.css"
 import { AdminLogin } from "./components/admin-login"
 import { ConfigurationWizard, type ConfigStep } from "./components/configuration-wizard"
+import { ExportTemplate } from "./components/export-template"
 import { GuidePicker, type Guide } from "./components/guide-picker"
 import { RoleManagement, initialAdminRoles } from "./components/role-management"
 import { ComplianceManagement, DoctorsManagement } from "./components/compliance-management"
-import { UserManagement, canRoleExportCompliance, initialAdminUsers, type AdminSection } from "./components/user-management"
+import { UserManagement, canRoleExportCompliance, canRoleExportDashboard, canRoleExportDoctors, initialAdminUsers, type AdminSection } from "./components/user-management"
 
 type PathGroup = {
   id: number
@@ -89,6 +92,46 @@ const ABNORMAL_INDICATORS = [
   ["两系及以上减少", "HGB、ANC、PLT中至少两项降低"],
 ] as const
 
+function dashboardWorkbook(data: ReturnType<typeof summarizeDashboard>, rangeLabel: string): WorkbookSheet[] {
+  const ratio = (value: number, total: number) => total === 0 ? null : { percent: value / total }
+  return [
+    { name: "汇总与口径", rows: [
+      ["项目", "数值", "分母（份）", "占比／变化率", "口径或说明"],
+      ["数据来源", "原型演示数据", null, null, "仅为匿名聚合，不含逐次筛查明细"],
+      ["统计区间", `${data.dates.start} 至 ${data.dates.end}`, null, null, `${rangeLabel}；按完成时间和北京时间自然日聚合，起止日均包含`],
+      ["上一周期", `${data.previousDates.start} 至 ${data.previousDates.end}`, null, null, "紧邻当前周期、等长且不重叠"],
+      ["筛查报告数（份）", data.count, data.previousCount, ratio(data.count - data.previousCount, data.previousCount), "分母为上周期报告数；含命中场景和结果前阻断，排除未完成、测试和作废；重试去重"],
+      ["存在血细胞减少（份）", data.cytopenia, data.count, ratio(data.cytopenia, data.count), "分母为筛查报告数"],
+      ["持续性血细胞减少（份）", data.persistent, data.durationKnown, ratio(data.persistent, data.durationKnown), "分母为持续时间已知的异常报告数"],
+      ["异常报告持续时间已知（份）", data.durationKnown, data.cytopenia, ratio(data.durationKnown, data.cytopenia), "分母为存在血细胞减少的报告数"],
+      ["异常报告持续时间未知（份）", data.unknownDuration, null, null, "存在血细胞减少数减去持续时间已知数；分母为零时占比留空"],
+    ] },
+    { name: "筛查趋势", rows: [
+      ["时间桶开始日（北京时间）", "时间桶结束日（北京时间）", "筛查报告数（份）"],
+      ...data.trendBuckets.map(({ start, end, count }) => [start, end, count]),
+    ] },
+    { name: "异常指标构成", rows: [
+      ["异常指标", "报告数（份）", "存在血细胞减少的报告数（份）", "占比", "说明（同一报告可重复计入）"],
+      ...ABNORMAL_INDICATORS.map(([name, note], index) => {
+        const count = data.abnormalCounts[index]
+        return [name, count, data.cytopenia, ratio(count, data.cytopenia), note]
+      }),
+    ] },
+    { name: "场景与阻断", rows: [
+      ["分类", "场景编号", "名称", "报告数（份）", "分母（份）", "占比"],
+      ...initialResultCombinations.map(({ id, name }, index) => {
+        const count = data.combinationCounts[index]
+        return ["结果场景", String(id).padStart(2, "0"), name, count, data.matchedCount, ratio(count, data.matchedCount)]
+      }),
+      ["小计", null, "命中场景", data.matchedCount, null, null],
+      ["独立统计", null, "结果前阻断（不属于结果场景）", data.unmatched, null, null],
+      ["合计", null, "筛查报告数", data.count, null, null],
+    ] },
+  ]
+}
+
+const DASHBOARD_TEMPLATE = dashboardWorkbook(summarizeDashboard(createDashboardSource("2026-09-07"), { range: "7" }), "近7天")
+
 const shortDate=(value:string)=>value.slice(5)
 const bucketLabel=(bucket:TrendBucket)=>bucket.start===bucket.end?shortDate(bucket.start):`${shortDate(bucket.start)}—${shortDate(bucket.end)}`
 const bucketAriaLabel=(bucket:TrendBucket)=>`${bucket.start===bucket.end?bucket.start:`${bucket.start} 至 ${bucket.end}`}，${bucket.count}份筛查报告`
@@ -105,7 +148,8 @@ function createYAxis(maxValue:number){
   return {max,ticks}
 }
 
-function Dashboard({ onOpenConfiguration }: { onOpenConfiguration: () => void }) {
+function Dashboard({ onOpenConfiguration, canExport }: { onOpenConfiguration: () => void; canExport: boolean }) {
+  const [exportNotice, setExportNotice] = useState("")
   const [{ today, range, dates, applied }, setSelection] = useState<{
     today: string
     range: DashboardRange
@@ -130,13 +174,19 @@ function Dashboard({ onOpenConfiguration }: { onOpenConfiguration: () => void })
     return () => window.clearTimeout(timer)
   }, [])
 
-  const setRange = (nextRange: DashboardRange) => setSelection((current) => ({
-    ...current, range: nextRange, applied: applyDashboardFilter(current.applied, nextRange, current.dates, current.today),
-  }))
-  const setDate = (field: keyof DateRange, value: string) => setSelection((current) => {
-    const nextDates = { ...current.dates, [field]: value }
-    return { ...current, dates: nextDates, applied: applyDashboardFilter(current.applied, current.range, nextDates, current.today) }
-  })
+  const setRange = (nextRange: DashboardRange) => {
+    setExportNotice("")
+    setSelection((current) => ({
+      ...current, range: nextRange, applied: applyDashboardFilter(current.applied, nextRange, current.dates, current.today),
+    }))
+  }
+  const setDate = (field: keyof DateRange, value: string) => {
+    setExportNotice("")
+    setSelection((current) => {
+      const nextDates = { ...current.dates, [field]: value }
+      return { ...current, dates: nextDates, applied: applyDashboardFilter(current.applied, current.range, nextDates, current.today) }
+    })
+  }
   const invalidDates = range === "custom" && !isValidDashboardRange(dates, today)
   const source = useMemo(() => createDashboardSource(today), [today])
   const data = useMemo(() => summarizeDashboard(source, applied), [source, applied])
@@ -146,12 +196,29 @@ function Dashboard({ onOpenConfiguration }: { onOpenConfiguration: () => void })
   const rangeLabel = applied.range === "custom" ? `${data.dates.start} 至 ${data.dates.end}` : `近${applied.range}天`
   const yAxis=createYAxis(Math.max(...trendBuckets.map((bucket)=>bucket.count),0))
 
+  function exportAggregates() {
+    if (!canExport || invalidDates) return
+    try {
+      downloadWorkbook(dashboardWorkbook(data, rangeLabel), `数据看板-聚合数据-${data.dates.start}_${data.dates.end}.xlsx`)
+      setExportNotice(`已发起 Excel 下载：${data.dates.start} 至 ${data.dates.end} 的聚合数据。`)
+    } catch {
+      setExportNotice("未能导出聚合数据，请重试。")
+    }
+  }
+
   return <div className={styles.stack}>
-    <PageHeading title="数据看板" description="按完成时间统计已完成、非测试、非作废的筛查记录；重试按筛查记录去重。">
-      <div className={styles.dateFilter}><div>{(["7", "30", "90"] as const).map((value) => <button type="button" key={value} className={range === value ? styles.rangeActive : ""} onClick={() => setRange(value)}>近{value}天</button>)}<button type="button" className={range === "custom" ? styles.rangeActive : ""} onClick={() => setRange("custom")}>自定义</button></div>{range === "custom" ? <span><input type="date" max={today} aria-label="开始日期" value={dates.start} onChange={(event) => setDate("start", event.target.value)}/><i>至</i><input type="date" max={today} aria-label="结束日期" value={dates.end} onChange={(event) => setDate("end", event.target.value)}/></span> : null}</div>
+    <PageHeading title="数据看板" description="按完成时间统计已完成、非测试、非作废的筛查记录；重试按筛查记录去重。导出仅包含聚合数据。">
+      <div className={styles.dashboardHeadingActions}>
+        <div className={styles.dateFilter}><div>{(["7", "30", "90"] as const).map((value) => <button type="button" key={value} className={range === value ? styles.rangeActive : ""} onClick={() => setRange(value)}>近{value}天</button>)}<button type="button" className={range === "custom" ? styles.rangeActive : ""} onClick={() => setRange("custom")}>自定义</button></div>{range === "custom" ? <span><input type="date" max={today} aria-label="开始日期" aria-invalid={invalidDates} value={dates.start} onChange={(event) => setDate("start", event.target.value)}/><i>至</i><input type="date" max={today} aria-label="结束日期" aria-invalid={invalidDates} value={dates.end} onChange={(event) => setDate("end", event.target.value)}/></span> : null}</div>
+        <div className={styles.exportActions}>
+          <ExportTemplate title="数据看板导出模板示例" description="示例展示四张工作表。趋势按时间桶汇总，阻断单列，不包含逐次筛查记录。" filename="数据看板-聚合数据-模板示例.xlsx" sheets={DASHBOARD_TEMPLATE} />
+          {canExport ? <button type="button" className={styles.primaryButton} disabled={invalidDates} onClick={exportAggregates}><Download size={16} aria-hidden="true" />导出聚合数据</button> : null}
+        </div>
+      </div>
     </PageHeading>
-    {invalidDates ? <div className={styles.dashboardNotice}>开始日期不得晚于结束日期，结束日期不得晚于 {today}，统计跨度不得超过 90 天；当前继续展示上一次有效区间。</div> : null}
-    <div className={styles.dashboardNotice}>北京时间自然日，起止日均包含；当前区间使用各记录生成时的配置版本。</div>
+    {invalidDates ? <div className={styles.dashboardNotice} role="alert">请选择完整日期；开始日期不得晚于结束日期，结束日期不得晚于 {today}，统计跨度不得超过 90 天。当前继续展示 {data.dates.start} 至 {data.dates.end}，修正日期后才可导出。</div> : null}
+    <div className={styles.dashboardNotice}>统计区间：{data.dates.start} 至 {data.dates.end}。北京时间自然日，起止日均包含；使用各记录生成时的配置版本。</div>
+    {exportNotice ? <div className={styles.dashboardNotice} role="status">{exportNotice}</div> : null}
     <section className={styles.metricGrid}>{[["筛查报告数", data.count.toLocaleString(), change], ["存在血细胞减少", data.cytopenia.toLocaleString(), `占筛查报告 ${percent(data.cytopenia)}`], ["持续性血细胞减少", data.persistent.toLocaleString(), `占持续时间已知的异常报告 ${percent(data.persistent, data.durationKnown)}`], ["异常报告持续时间已知", data.durationKnown.toLocaleString(), `占异常报告 ${percent(data.durationKnown,data.cytopenia)} · 未知 ${unknownDuration}`]].map(([label, value, note]) => <article key={label}><span>{label}</span><strong>{value}</strong><small>{note}</small></article>)}</section>
     <section className={styles.dashboardGrid}>
       <article className={styles.panel}><div className={styles.panelTitle}><h2>筛查报告趋势</h2><span>{rangeLabel}</span></div><div className={styles.chartScroll}><div className={styles.chartFrame} style={{minWidth:applied.range==="90"?920:640}}><div className={styles.yAxisTitle}>筛查报告数（份）</div><div className={styles.chartBody}><div className={styles.yAxis}>{[...yAxis.ticks].reverse().map((tick)=><span key={tick}>{tick}</span>)}</div><div className={styles.chartPlot}><div className={styles.chartGrid}>{[...yAxis.ticks].reverse().map((tick)=><i key={tick}/>)}</div><div className={styles.chartBars}>{trendBuckets.map((bucket)=><div className={styles.chartBarColumn} key={`${bucket.start}-${bucket.end}`}><span className={styles.chartValue}>{bucket.count}</span><button type="button" className={styles.chartBar} style={{height:`${bucket.count/yAxis.max*100}%`}} aria-label={bucketAriaLabel(bucket)}><span className={styles.chartTooltip}>{bucketAriaLabel(bucket)}</span></button></div>)}</div></div></div><div className={styles.chartXAxis} style={{gridTemplateColumns:`repeat(${trendBuckets.length},minmax(58px,1fr))`}}>{trendBuckets.map((bucket)=><span key={`${bucket.start}-${bucket.end}`}>{bucketLabel(bucket)}</span>)}</div><div className={styles.xAxisTitle}>完成日期（北京时间）</div></div></div><p className={styles.dashboardCaption}>每根柱为一个连续时间桶；各桶合计 {trendBuckets.reduce((sum,bucket)=>sum+bucket.count,0).toLocaleString()} 份，与筛查报告数一致。</p></article>
@@ -257,11 +324,11 @@ export default function AdminPage() {
         <div className={styles.topStatus}><span><i/>演示数据</span><button type="button" aria-label="数据口径说明" onClick={() => notify("看板按匿名日汇总统计已完成、非测试、非作废的筛查报告")}><CircleAlert size={17}/></button><button type="button" aria-label="退出后台" onClick={() => { setOperatorId(null); setToast(null) }}><LogOut size={17}/></button></div>
       </header>
       <main className={styles.content}>
-        {hasAccess("dashboard") ? <div hidden={currentNav.id !== "dashboard"}><Dashboard onOpenConfiguration={openResultConfiguration}/></div> : null}
+        {hasAccess("dashboard") ? <div hidden={currentNav.id !== "dashboard"}><Dashboard onOpenConfiguration={openResultConfiguration} canExport={canRoleExportDashboard(role)}/></div> : null}
         {hasAccess("configuration") ? <div hidden={currentNav.id !== "configuration"}><ConfigurationWizard guides={guides} notify={notify} step={configurationStep} setStep={setConfigurationStep}/></div> : null}
         {hasAccess("pathway") ? <div hidden={currentNav.id !== "pathway"}><Pathway guides={guides} notify={notify}/></div> : null}
         {hasAccess("guides") ? <div hidden={currentNav.id !== "guides"}><Guides guides={guides} setGuides={setGuides} notify={notify}/></div> : null}
-        {currentNav.id === "doctors" ? <DoctorsManagement/> : null}
+        {currentNav.id === "doctors" ? <DoctorsManagement canExport={canRoleExportDoctors(role)}/> : null}
         {currentNav.id === "compliance" ? <ComplianceManagement canExport={canRoleExportCompliance(role)} actor={operator.email}/> : null}
         {hasAccess("users") ? <div hidden={currentNav.id !== "users"}><UserManagement users={users} setUsers={setUsers} roles={roles} notify={notify}/></div> : null}
         {hasAccess("roles") ? <div hidden={currentNav.id !== "roles"}><RoleManagement roles={roles} setRoles={setRoles} users={users} notify={notify}/></div> : null}

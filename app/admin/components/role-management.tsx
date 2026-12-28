@@ -26,10 +26,10 @@ function uniformPermissions(level: AdminPermission): AdminRole["permissions"] {
 const noPermissions = uniformPermissions("none")
 
 export const initialAdminRoles: AdminRole[] = [
-  { id: "super-admin", name: "超级管理员", description: "拥有后台全部查看、编辑和合规导出权限", enabled: true, permissions: uniformPermissions("edit"), canExportCompliance: true, protected: true },
-  { id: "medical-ops", name: "医学运营", description: "维护医学规则、结果内容、诊疗路径管理和指南", enabled: true, permissions: { ...noPermissions, dashboard: "view", configuration: "edit", pathway: "edit", guides: "edit" }, canExportCompliance: false },
-  { id: "content-editor", name: "内容编辑", description: "查看规则并维护结果内容", enabled: true, permissions: { ...noPermissions, dashboard: "view", configuration: "edit", pathway: "view", guides: "view" }, canExportCompliance: false },
-  { id: "viewer", name: "查看者", description: "仅查看医生用户和合规记录，不可导出", enabled: true, permissions: { ...noPermissions, doctors: "view", compliance: "view" }, canExportCompliance: false },
+  { id: "super-admin", name: "超级管理员", description: "拥有后台全部查看、编辑和导出权限", enabled: true, permissions: uniformPermissions("edit"), canExportDashboard: true, canExportDoctors: true, canExportCompliance: true, protected: true },
+  { id: "medical-ops", name: "医学运营", description: "维护医学规则、结果内容、诊疗路径管理和指南", enabled: true, permissions: { ...noPermissions, dashboard: "view", configuration: "edit", pathway: "edit", guides: "edit" }, canExportDashboard: false, canExportDoctors: false, canExportCompliance: false },
+  { id: "content-editor", name: "内容编辑", description: "查看规则并维护结果内容", enabled: true, permissions: { ...noPermissions, dashboard: "view", configuration: "edit", pathway: "view", guides: "view" }, canExportDashboard: false, canExportDoctors: false, canExportCompliance: false },
+  { id: "viewer", name: "查看者", description: "仅查看医生用户和合规记录，不可导出", enabled: true, permissions: { ...noPermissions, doctors: "view", compliance: "view" }, canExportDashboard: false, canExportDoctors: false, canExportCompliance: false },
 ]
 
 const emptyRole: Omit<AdminRole, "id"> = {
@@ -37,6 +37,8 @@ const emptyRole: Omit<AdminRole, "id"> = {
   description: "",
   enabled: true,
   permissions: noPermissions,
+  canExportDashboard: false,
+  canExportDoctors: false,
   canExportCompliance: false,
 }
 
@@ -51,11 +53,14 @@ export function RoleManagement({ roles, setRoles, users, notify }: { roles: Admi
 
   const openEdit = (role: AdminRole) => {
     setEditingId(role.id)
+    const permissions = { ...(role.protected ? uniformPermissions("edit") : noPermissions), ...role.permissions }
     setDraft({
       name: role.name,
       description: role.description,
       enabled: role.enabled,
-      permissions: { ...(role.protected ? uniformPermissions("edit") : noPermissions), ...role.permissions },
+      permissions,
+      canExportDashboard: role.protected === true || (permissions.dashboard !== "none" && role.canExportDashboard === true),
+      canExportDoctors: role.protected === true || (permissions.doctors !== "none" && role.canExportDoctors === true),
       canExportCompliance: role.protected || (role.permissions.compliance === "edit" && role.canExportCompliance === true),
       protected: role.protected,
     })
@@ -75,6 +80,8 @@ export function RoleManagement({ roles, setRoles, users, notify }: { roles: Admi
       ...draft,
       name: normalizedName,
       description: draft.description.trim(),
+      canExportDashboard: draft.protected === true || (draft.permissions.dashboard !== "none" && draft.canExportDashboard === true),
+      canExportDoctors: draft.protected === true || (draft.permissions.doctors !== "none" && draft.canExportDoctors === true),
       canExportCompliance: draft.protected === true || (draft.permissions.compliance === "edit" && draft.canExportCompliance === true),
     }
     if (editingId === "new") {
@@ -106,8 +113,12 @@ export function RoleManagement({ roles, setRoles, users, notify }: { roles: Admi
   const updatePermission = (menuId: AdminSection, permission: AdminPermission) => setDraft((current) => ({
     ...current,
     permissions: { ...current.permissions, [menuId]: permission },
+    canExportDashboard: menuId === "dashboard" && permission === "none" ? false : current.canExportDashboard,
+    canExportDoctors: menuId === "doctors" && permission === "none" ? false : current.canExportDoctors,
     canExportCompliance: menuId === "compliance" && permission !== "edit" ? false : current.canExportCompliance,
   }))
+  const canGrantDashboardExport = !draft.protected && draft.permissions.dashboard !== "none"
+  const canGrantDoctorsExport = !draft.protected && draft.permissions.doctors !== "none"
   const canGrantExport = !draft.protected && draft.permissions.compliance === "edit"
 
   return <div className={styles.stack}>
@@ -142,6 +153,16 @@ export function RoleManagement({ roles, setRoles, users, notify }: { roles: Admi
               </div>)}
             </div>
           </div>
+          <label className={styles.checkRow}>
+            <input type="checkbox" checked={draft.protected === true || (canGrantDashboardExport && draft.canExportDashboard === true)} disabled={!canGrantDashboardExport}
+              onChange={(event) => { const checked = event.target.checked; setDraft((current) => ({ ...current, canExportDashboard: checked })) }}/>
+            允许导出数据看板（须至少拥有数据看板的查看权限）
+          </label>
+          <label className={styles.checkRow}>
+            <input type="checkbox" checked={draft.protected === true || (canGrantDoctorsExport && draft.canExportDoctors === true)} disabled={!canGrantDoctorsExport}
+              onChange={(event) => { const checked = event.target.checked; setDraft((current) => ({ ...current, canExportDoctors: checked })) }}/>
+            允许导出医生用户（须至少拥有医生用户管理的查看权限）
+          </label>
           <label className={styles.checkRow}>
             <input type="checkbox" checked={draft.protected === true || (canGrantExport && draft.canExportCompliance === true)} disabled={!canGrantExport}
               onChange={(event) => { const checked = event.target.checked; setDraft((current) => ({ ...current, canExportCompliance: checked })) }}/>

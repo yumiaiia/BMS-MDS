@@ -938,3 +938,75 @@
   .ledgerToolbar > .searchField { flex-basis: 100%; }
   .ledgerDates input { min-height: 44px; }
 }
+
+/* Excel export and template preview */
+.exportActions, .dashboardHeadingActions {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.dashboardHeadingActions { align-items: flex-start; gap: 8px 12px; }
+.dashboardHeadingActions > .dateFilter { min-width: 0; max-width: 100%; }
+.dashboardHeadingActions .dateFilter > div { max-width: 100%; overflow-x: auto; }
+.dashboardHeadingActions .dateFilter button { flex-shrink: 0; white-space: nowrap; }
+.dashboardHeadingActions .dateFilter > span { max-width: 100%; flex-wrap: wrap; }
+.dashboardHeadingActions .dateFilter input { min-width: 0; max-width: 100%; }
+.exportActions > button:disabled, .exportFooter > button:disabled { opacity: .45; cursor: not-allowed; }
+
+.exportDialog {
+  width: min(960px, calc(100% - 40px));
+  max-width: none;
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+.exportDialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.exportDialog::backdrop { background: rgba(12,20,26,.48); backdrop-filter: blur(2px); }
+.exportDialog .modalHeader { gap: 12px; }
+.exportDialog .modalHeader h2 { overflow-wrap: anywhere; }
+.exportDialog .modalHeader button { flex-shrink: 0; }
+.exportBody { min-height: 0; grid-template-columns: minmax(0, 1fr); overflow: auto; overscroll-behavior: contain; }
+.exportDialog .exportNotice {
+  margin: 0;
+  padding: 9px 12px;
+  border-inline-start: 3px solid var(--venous);
+  background: var(--venous-soft);
+  color: var(--venous);
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+.exportDialog .exportDescription { margin: 0; color: var(--muted); font-size: var(--text-label); }
+.exportSheet h3 { margin: 0 0 8px; font-size: var(--text-body); font-weight: 650; overflow-wrap: anywhere; }
+.exportTableScroll { overflow-x: auto; border: 1px solid var(--line); }
+.exportTableScroll:focus-visible { outline: 2px solid var(--venous); outline-offset: 2px; }
+.exportTable { width: max-content; min-width: 100%; font-variant-numeric: tabular-nums; }
+.exportTable th, .exportTable td { max-width: 320px; vertical-align: top; }
+.exportTable th { white-space: normal; overflow-wrap: anywhere; }
+.exportFooter { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding-block: 10px; }
+.exportFooter .exportStatus { margin: 0; color: var(--green); overflow-wrap: anywhere; }
+.exportFooter .exportStatus[data-failed="true"] { color: var(--venous); }
+
+@media (max-width: 900px) {
+  .dashboardHeadingActions { width: 100%; }
+  .exportActions, .dashboardHeadingActions { justify-content: flex-start; }
+}
+
+@media (max-width: 760px) {
+  .exportDialog { width: calc(100% - 24px); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
+  .exportDialog .modalHeader, .exportFooter { padding-inline: 14px; }
+  .exportBody { padding: 14px; }
+  .exportTable th, .exportTable td { max-width: min(68vw, 320px); }
+}
+
+@media (max-width: 380px) {
+  .exportFooter { grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 4px; }
+}

@@ -13,8 +13,18 @@ export type AdminRole = {
   description: string
   enabled: boolean
   permissions: Record<AdminSection, AdminPermission>
+  canExportDashboard?: boolean
+  canExportDoctors?: boolean
   canExportCompliance?: boolean
   protected?: boolean
+}
+
+export function canRoleExportDashboard(role?: AdminRole): boolean {
+  return role?.enabled === true && (role.permissions.dashboard === "view" || role.permissions.dashboard === "edit") && role.canExportDashboard === true
+}
+
+export function canRoleExportDoctors(role?: AdminRole): boolean {
+  return role?.enabled === true && (role.permissions.doctors === "view" || role.permissions.doctors === "edit") && role.canExportDoctors === true
 }
 
 export function canRoleExportCompliance(role?: AdminRole): boolean {
